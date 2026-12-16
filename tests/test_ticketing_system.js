@@ -597,10 +597,57 @@ async function runTicketingTests() {
     const omPub = await request({ method: 'GET', path: '/api/events/online-open-mic-2026' });
     assert(omPub.status === 200 && omPub.json?.event?.fee === 79, 'Online Open Mic pricing remains untouched at ₹79');
 
+    // Verify ₹169 Single Pass ticketing checkout calculation (server-side total calculation)
+    const amTickSlug = `${testPrefix}-am169`;
+    const amTickCreate = await request({ method: 'POST', path: '/api/admin/events' }, {
+      slug: amTickSlug,
+      name: 'Adhure Musafir Checkout Test',
+      title: 'Adhure Musafir Checkout Test',
+      status: 'Registration Open',
+      fee: 169,
+      registrationProvider: 'internal',
+      ticketing: {
+        enabled: true,
+        totalCapacity: 50,
+        manualVerificationEnabled: true,
+        singlePass: { enabled: true, name: 'Single Pass', price: 169, availableQuantity: 50 },
+        couplePass: { enabled: false, name: 'Couple Pass', price: 299, availableQuantity: 0 }
+      }
+    }, adminHeaders);
+    assert(amTickCreate.status === 201 && amTickCreate.json?.event?.ticketing?.ticketTypes?.[0]?.price === 169, 'Single Pass configured at ₹169');
+    const amTickPub = await request({ method: 'GET', path: `/api/events/${amTickSlug}` });
+    assert(
+      amTickPub.status === 200 &&
+      amTickPub.json?.event?.fee === 169 &&
+      amTickPub.json?.event?.ticketing?.startingPrice === 169,
+      'Public event payload exposes ₹169 across fee and startingPrice'
+    );
+    const amBookMp = buildMultipart({
+      eventSlug: amTickSlug,
+      customerName: 'Aarav Verma',
+      customerPhone: '9876500169',
+      customerEmail: 'aarav169@example.com',
+      ticketTypeKey: 'single',
+      quantity: '1',
+      performerSelectionMode: 'experience',
+      utrNumber: `UTR169A${Date.now()}`
+    }, [{ fieldname: 'screenshot', filename: 'proof169.png', mimetype: 'image/png', content: VALID_PNG_BUF }]);
+    const amBookRes = await request(
+      { method: 'POST', path: '/api/tickets/bookings' },
+      amBookMp.body,
+      { 'Content-Type': amBookMp.contentType }
+    );
+    assert(
+      amBookRes.status === 201 &&
+      amBookRes.json?.booking?.unitPrice === 169 &&
+      amBookRes.json?.booking?.totalAmount === 169,
+      'Single Pass checkout calculates exact ₹169 on backend'
+    );
+
   } finally {
     // Cleanup test records
     try {
-      const slugs = [enabledSlug, disabledSlug, concurSlug, `${testPrefix}-ext-cta`, `${testPrefix}-none-cta`];
+      const slugs = [enabledSlug, disabledSlug, concurSlug, `${testPrefix}-ext-cta`, `${testPrefix}-none-cta`, `${testPrefix}-am169`];
       if (pool) {
         for (const s of slugs) {
           await pool.query(`DELETE FROM ticket_validation_logs WHERE event_slug = $1`, [s]).catch(() => {});

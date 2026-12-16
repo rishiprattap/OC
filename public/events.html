@@ -851,7 +851,9 @@
           const dateStr = evt.eventDate || evt.date || 'To be announced';
           const timeStr = evt.startTime ? `${evt.startTime} ${evt.endTime ? '– ' + evt.endTime : ''} ${evt.timezone || 'IST'}` : (evt.time || 'Evening');
           const venueStr = evt.venue || evt.venueName || (type === 'ONLINE' ? 'Online (Google Meet)' : 'New Delhi');
-          const feeStr = evt.fee ? `₹${evt.fee}` : 'Free';
+          const hasTicketingPrice = Boolean(evt.ticketing && evt.ticketing.enabled && evt.ticketing.startingPrice !== null && evt.ticketing.startingPrice !== undefined);
+          const effectiveFee = hasTicketingPrice ? Number(evt.ticketing.startingPrice) : (evt.fee ? Number(evt.fee) : 0);
+          const feeStr = effectiveFee > 0 ? `₹${effectiveFee}` : 'Free';
 
           const resolveEventsPageCta = (eventItem, regOpenFlag, isDoneFlag) => {
             if (eventItem.primaryCta && typeof eventItem.primaryCta === 'object') {

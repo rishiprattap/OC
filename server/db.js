@@ -1976,16 +1976,36 @@ const initSchema = async () => {
       );
     }
 
-    // One-time pricing migration for Adhure Musafir (₹199 -> ₹169) without touching other events or custom admin overrides
-    await rawRun(
-      `UPDATE events
-       SET fee = 169,
-           pricing_tiers = ?,
-           payment_instructions = REPLACE(COALESCE(payment_instructions, ''), '₹199', '₹169'),
-           updated_at = ?
-       WHERE slug = 'delhi-adhure-musafir-2026' AND fee = 199`,
-      [JSON.stringify([{ category: 'Standard Ticket', price: 169 }]), new Date().toISOString()]
-    ).catch(() => {});
+    // Track one-time data migrations safely so admin price edits later are never overwritten
+    await rawRun(`
+      CREATE TABLE IF NOT EXISTS schema_migrations (
+        name TEXT PRIMARY KEY,
+        applied_at TEXT NOT NULL
+      )
+    `);
+
+    const migRes = pool
+      ? await pool.query(`SELECT name FROM schema_migrations WHERE name = $1`, ['adhure_musafir_fee_169_v2']).catch(() => ({ rows: [] }))
+      : { rows: [] };
+    if (!migRes.rows || migRes.rows.length === 0) {
+      const migNow = new Date().toISOString();
+      await rawRun(
+        `UPDATE events
+         SET fee = 169,
+             pricing_tiers = CASE
+               WHEN COALESCE(pricing_tiers, '') LIKE '%199%' THEN REPLACE(pricing_tiers, '199', '169')
+               ELSE pricing_tiers
+             END,
+             payment_instructions = REPLACE(COALESCE(payment_instructions, ''), '₹199', '₹169'),
+             updated_at = ?
+         WHERE lower(slug) IN ('adhure-musafir-20dec', 'delhi-adhure-musafir-2026') AND fee = 199`,
+        [migNow]
+      ).catch(() => {});
+      await rawRun(
+        `INSERT INTO schema_migrations (name, applied_at) VALUES (?, ?) ON CONFLICT (name) DO NOTHING`,
+        ['adhure_musafir_fee_169_v2', migNow]
+      ).catch(() => {});
+    }
 
     // ── Registrations Table ───────────────────────────────────────────────────
     await rawRun(`

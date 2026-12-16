@@ -25,16 +25,39 @@ async function ensureTicketingSchema() {
       await pool.query(`ALTER TABLE event_ticket_configs DROP CONSTRAINT IF EXISTS event_ticket_configs_event_slug_fkey`).catch(() => {});
       await pool.query(`ALTER TABLE event_ticket_types DROP CONSTRAINT IF EXISTS event_ticket_types_event_slug_fkey`).catch(() => {});
 
-      // Migrate Adhure Musafir ticketing price from ₹199 to ₹169 if still at legacy 199
-      const nowIso = new Date().toISOString();
-      await pool.query(
-        `UPDATE event_ticket_types SET price = 169, updated_at = $1 WHERE lower(event_slug) = 'delhi-adhure-musafir-2026' AND price = 199`,
-        [nowIso]
-      ).catch(() => {});
-      await pool.query(
-        `UPDATE event_ticket_configs SET payment_instructions = REPLACE(COALESCE(payment_instructions, ''), '₹199', '₹169'), updated_at = $1 WHERE lower(event_slug) = 'delhi-adhure-musafir-2026' AND payment_instructions LIKE '%₹199%'`,
-        [nowIso]
-      ).catch(() => {});
+      // One-time migration for Adhure Musafir Single Pass ticket price -> ₹169
+      await pool.query(`
+        CREATE TABLE IF NOT EXISTS schema_migrations (
+          name TEXT PRIMARY KEY,
+          applied_at TEXT NOT NULL
+        )
+      `).catch(() => {});
+      const migCheck = await pool.query(
+        `SELECT name FROM schema_migrations WHERE name = $1`,
+        ['adhure_musafir_20dec_single_pass_169_v1']
+      ).catch(() => ({ rows: [] }));
+      if (!migCheck.rows || migCheck.rows.length === 0) {
+        const nowIso = new Date().toISOString();
+        await pool.query(
+          `UPDATE event_ticket_types
+           SET price = 169, updated_at = $1
+           WHERE lower(event_slug) IN ('adhure-musafir-20dec', 'delhi-adhure-musafir-2026')
+             AND type_key = 'single'`,
+          [nowIso]
+        ).catch(() => {});
+        await pool.query(
+          `UPDATE event_ticket_configs
+           SET payment_instructions = REPLACE(REPLACE(COALESCE(payment_instructions, ''), '₹199', '₹169'), '199', '169'),
+               updated_at = $1
+           WHERE lower(event_slug) IN ('adhure-musafir-20dec', 'delhi-adhure-musafir-2026')
+             AND payment_instructions LIKE '%199%'`,
+          [nowIso]
+        ).catch(() => {});
+        await pool.query(
+          `INSERT INTO schema_migrations (name, applied_at) VALUES ($1, $2) ON CONFLICT (name) DO NOTHING`,
+          ['adhure_musafir_20dec_single_pass_169_v1', nowIso]
+        ).catch(() => {});
+      }
     })().catch(err => {
       ticketingSchemaPromise = null;
       console.warn('[TicketingDB] Schema init notice:', err.message);

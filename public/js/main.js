@@ -114,13 +114,16 @@
       }
     }
 
+    const hasTicketingPrice = Boolean(evt.ticketing && evt.ticketing.enabled && evt.ticketing.startingPrice !== null && evt.ticketing.startingPrice !== undefined);
+    const effectiveFee = hasTicketingPrice ? Number(evt.ticketing.startingPrice) : (evt.isPaid ? Number(evt.fee || 0) : 0);
+
     const heroBadgeNotice = document.getElementById('heroBadgeNotice');
     if (heroBadgeNotice) {
       if (evt.status === 'event_completed' || evt.isCompleted) {
         heroBadgeNotice.textContent = '✦ Event Concluded • Download official certificates & browse moments below';
         heroBadgeNotice.style.display = 'inline-block';
-      } else if (evt.registrationOpen) {
-        heroBadgeNotice.textContent = `✦ Registrations Open • ${evt.isPaid ? '₹' + evt.fee : 'Free'} Entry • Limited Slots`;
+      } else if (evt.registrationOpen || (evt.ticketing && evt.ticketing.enabled && evt.ticketing.isAvailable)) {
+        heroBadgeNotice.textContent = `✦ Registrations Open • ${effectiveFee > 0 ? '₹' + effectiveFee : 'Free'} Entry • Limited Slots`;
         heroBadgeNotice.style.display = 'inline-block';
       } else {
         heroBadgeNotice.style.display = 'none';
@@ -148,7 +151,7 @@
 
     const metaFeeVal = document.getElementById('metaFeeVal');
     if (metaFeeVal) {
-      metaFeeVal.textContent = evt.isPaid ? `₹${evt.fee}` : 'FREE';
+      metaFeeVal.textContent = effectiveFee > 0 ? `₹${effectiveFee}` : 'FREE';
     }
 
     // Registration Provider Notice
