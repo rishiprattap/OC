@@ -2268,11 +2268,12 @@ const initSchema = async () => {
     // ── Event Ticketing System Tables ─────────────────────────────────────────
     const ticketingMigrationPath = path.join(__dirname, 'migrations', '001_ticketing_schema.sql');
     if (fs.existsSync(ticketingMigrationPath)) {
-      const migrationSql = fs.readFileSync(ticketingMigrationPath, 'utf8');
+      const migrationSql = fs.readFileSync(ticketingMigrationPath, 'utf8')
+        .replace(/--[^\r\n]*/g, '');
       const statements = migrationSql
         .split(';')
         .map(s => s.trim())
-        .filter(s => s && !s.startsWith('--'));
+        .filter(Boolean);
       for (const stmt of statements) {
         await rawRun(stmt);
       }
@@ -2284,7 +2285,11 @@ const initSchema = async () => {
   }
 };
 
-initSchema().catch(() => {});
+if (pool && connectionString) {
+  schemaInitPromise = initSchema().catch(err => {
+    console.warn('[DB] Initial schema setup notice:', err.message);
+  });
+}
 
 // ─── High-Level Event Helpers ─────────────────────────────────────────────────
 

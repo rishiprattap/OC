@@ -5627,10 +5627,21 @@
   // ═══════════════════════════════════════════════════════════════════════════
 
   let ticketingHosts = [];
+  let editingEventTicketingWasEnabled = false;
   let currentTsPage = 1;
   let currentTicketModalBookingId = null;
   let currentRejectTargetBookingId = null;
   const screenshotBlobCache = new Map();
+
+  function safeIsoFromDatetimeLocal(val) {
+    if (!val) return '';
+    try {
+      const d = new Date(val);
+      return isNaN(d.getTime()) ? '' : d.toISOString();
+    } catch (_) {
+      return '';
+    }
+  }
 
   function toDatetimeLocalValue(val) {
     if (!val) return '';
@@ -5703,6 +5714,7 @@
 
   function resetTicketingEditorFields(tCfg) {
     const cfg = tCfg || {};
+    editingEventTicketingWasEnabled = Boolean(cfg.enabled);
     const single = (cfg.ticketTypes || []).find(t => t.typeKey === 'single') || {};
     const couple = (cfg.ticketTypes || []).find(t => t.typeKey === 'couple') || {};
 
@@ -5747,14 +5759,18 @@
   }
 
   function collectTicketingPayload() {
+    const enabled = Boolean(document.getElementById('evtTicketingEnabled')?.checked);
+    if (!enabled && !editingEventTicketingWasEnabled) {
+      return undefined;
+    }
     const openRaw = document.getElementById('evtSalesOpenAt')?.value || '';
     const closeRaw = document.getElementById('evtSalesCloseAt')?.value || '';
     return {
-      enabled: Boolean(document.getElementById('evtTicketingEnabled')?.checked),
+      enabled,
       totalCapacity: Number(document.getElementById('evtTotalTicketCapacity')?.value) || 0,
       salesClosedManual: Boolean(document.getElementById('evtSalesClosedManual')?.checked),
-      salesOpenAt: openRaw ? new Date(openRaw).toISOString() : '',
-      salesCloseAt: closeRaw ? new Date(closeRaw).toISOString() : '',
+      salesOpenAt: safeIsoFromDatetimeLocal(openRaw),
+      salesCloseAt: safeIsoFromDatetimeLocal(closeRaw),
       hostsPerformers: [...ticketingHosts],
       upiId: (document.getElementById('evtTicketUpiId')?.value || '').trim(),
       payeeName: (document.getElementById('evtTicketPayeeName')?.value || '').trim(),

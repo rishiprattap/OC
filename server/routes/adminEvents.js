@@ -576,7 +576,12 @@ router.post('/', async (req, res) => {
     });
     const posterUrl = media.posterUrl;
     const bannerUrl = media.bannerUrl;
-    const fee = b.fee !== undefined ? Number(b.fee) : 79;
+    const feeRaw = b.fee !== undefined && b.fee !== '' ? Number(b.fee) : 79;
+    const fee = Number.isFinite(feeRaw) && feeRaw >= 0 ? Math.round(feeRaw) : 79;
+    const earlyBirdRaw = b.earlyBirdFee !== undefined && b.earlyBirdFee !== '' && b.earlyBirdFee !== null ? Number(b.earlyBirdFee) : null;
+    const earlyBirdFee = earlyBirdRaw !== null && Number.isFinite(earlyBirdRaw) ? Math.round(earlyBirdRaw) : null;
+    const maxRegRaw = b.maxRegistrations !== undefined && b.maxRegistrations !== '' ? Number(b.maxRegistrations) : 0;
+    const maxRegistrations = Number.isFinite(maxRegRaw) && maxRegRaw >= 0 ? Math.round(maxRegRaw) : 0;
     const status = b.status || (isActive ? 'Registration Open' : 'Draft');
     const regEnabled = b.regEnabled !== undefined ? (b.regEnabled ? 1 : 0) : (b.isRegistrationOpen !== undefined ? (b.isRegistrationOpen ? 1 : 0) : 1);
 
@@ -637,11 +642,11 @@ router.post('/', async (req, res) => {
         eventDate, startTime, endTime, b.timezone || 'IST (GMT+5:30)',
         b.regOpenDate || '', b.regCloseDate || '', venueName, venueAddress,
         b.city || '', b.state || '', b.mapsUrl || '', b.venueImageUrl || '',
-        b.isPaid !== undefined ? (b.isPaid ? 1 : 0) : 1, fee, b.currency || 'INR', pricingTiersJson, b.earlyBirdFee ? Number(b.earlyBirdFee) : null,
+        b.isPaid !== undefined ? (b.isPaid ? 1 : 0) : 1, fee, b.currency || 'INR', pricingTiersJson, earlyBirdFee,
         b.upiId || 'rishiprattap@fam', b.payeeName || 'Rishi Pratap', b.qrAssetPath || b.paymentQr || b.paymentQrUrl || b.qr_asset_path || '/assets/payment-qr.jpeg',
         b.paymentInstructions || 'Pay registration fee via UPI and upload proof.',
         posterUrl, bannerUrl, b.logoUrl || '/assets/logo.png', b.promoVideoUrl || '',
-        regEnabled, b.registrationButtonText || b.regButtonText || 'REGISTER AS PERFORMER', Number(b.maxRegistrations || 0), b.confirmationMessage || 'Thank you for registering!',
+        regEnabled, b.registrationButtonText || b.regButtonText || 'REGISTER AS PERFORMER', maxRegistrations, b.confirmationMessage || 'Thank you for registering!',
         categoriesJson, b.contactEmail || 'support@offstagecreators.in', b.contactPhone || '',
         b.instagramUrl || 'https://www.instagram.com/offstagecreators/', b.youtubeUrl || '', b.whatsappUrl || '', b.meetLink || '', otherLinksJson,
         b.certificateEnabled !== undefined ? (b.certificateEnabled ? 1 : 0) : 1, b.certificateTitle || 'CERTIFICATE OF PARTICIPATION', b.certificateBgUrl || '',
@@ -651,7 +656,7 @@ router.post('/', async (req, res) => {
       ]
     );
 
-    if (b.ticketing && typeof b.ticketing === 'object') {
+    if (b.ticketing && typeof b.ticketing === 'object' && b.ticketing.enabled) {
       await ticketingDb.upsertEventTicketingConfig(slug, b.ticketing);
     }
 
@@ -665,7 +670,7 @@ router.post('/', async (req, res) => {
 
   } catch (err) {
     console.error('[Admin Events] Create error:', err);
-    return res.status(500).json({ success: false, error: 'Failed to create event.' });
+    return res.status(500).json({ success: false, error: err.message ? `Failed to create event: ${err.message}` : 'Failed to create event.' });
   }
 });
 
@@ -707,7 +712,12 @@ router.put('/:slug', async (req, res) => {
     });
     const posterUrl = media.posterUrl;
     const bannerUrl = media.bannerUrl;
-    const fee = b.fee !== undefined ? Number(b.fee) : existing.fee;
+    const feeRaw = b.fee !== undefined && b.fee !== '' ? Number(b.fee) : existing.fee;
+    const fee = Number.isFinite(feeRaw) && feeRaw >= 0 ? Math.round(feeRaw) : (existing.fee ?? 79);
+    const earlyBirdRaw = b.earlyBirdFee !== undefined ? (b.earlyBirdFee !== '' && b.earlyBirdFee !== null ? Number(b.earlyBirdFee) : null) : existing.early_bird_fee;
+    const earlyBirdFee = earlyBirdRaw !== null && Number.isFinite(earlyBirdRaw) ? Math.round(earlyBirdRaw) : null;
+    const maxRegRaw = b.maxRegistrations !== undefined && b.maxRegistrations !== '' ? Number(b.maxRegistrations) : existing.max_registrations;
+    const maxRegistrations = Number.isFinite(maxRegRaw) && maxRegRaw >= 0 ? Math.round(maxRegRaw) : (existing.max_registrations ?? 0);
     const status = b.status !== undefined ? b.status : existing.status;
     let regEnabled = b.regEnabled !== undefined ? (b.regEnabled ? 1 : 0) : (b.isRegistrationOpen !== undefined ? (b.isRegistrationOpen ? 1 : 0) : existing.reg_enabled);
     const normalizedStatus = String(status || '').toLowerCase().replace(/[\s_-]+/g, '');
@@ -722,9 +732,9 @@ router.put('/:slug', async (req, res) => {
     const registrationProvider = b.registrationProvider !== undefined
       ? (['internal', 'external', 'disabled'].includes(b.registrationProvider) ? b.registrationProvider : 'internal')
       : (existing.registration_provider || 'internal');
-    const externalRegistrationUrl = b.externalRegistrationUrl !== undefined ? b.externalRegistrationUrl.trim() : (existing.external_registration_url || '');
-    const externalPlatformName = b.externalPlatformName !== undefined ? b.externalPlatformName.trim() : (existing.external_platform_name || '');
-    const externalPlatformNotes = b.externalPlatformNotes !== undefined ? b.externalPlatformNotes.trim() : (existing.external_platform_notes || '');
+    const externalRegistrationUrl = b.externalRegistrationUrl !== undefined ? String(b.externalRegistrationUrl || '').trim() : (existing.external_registration_url || '');
+    const externalPlatformName = b.externalPlatformName !== undefined ? String(b.externalPlatformName || '').trim() : (existing.external_platform_name || '');
+    const externalPlatformNotes = b.externalPlatformNotes !== undefined ? String(b.externalPlatformNotes || '').trim() : (existing.external_platform_notes || '');
     const externalOpenNewTab = b.externalOpenNewTab !== undefined ? (b.externalOpenNewTab ? 1 : 0) : (existing.external_open_new_tab !== undefined ? existing.external_open_new_tab : 1);
 
     if (registrationProvider === 'external') {
@@ -755,8 +765,8 @@ router.put('/:slug', async (req, res) => {
         updated_at = ?
       WHERE id = ?`,
       [
-        b.name !== undefined ? b.name.trim() : existing.name,
-        b.title !== undefined ? b.title.trim() : existing.title,
+        b.name !== undefined ? String(b.name || '').trim() : existing.name,
+        b.title !== undefined ? String(b.title || '').trim() : existing.title,
         b.subtitle !== undefined ? b.subtitle : existing.subtitle,
         b.description !== undefined ? b.description : existing.description,
         b.shortDescription !== undefined ? b.shortDescription : existing.short_description,
@@ -780,7 +790,7 @@ router.put('/:slug', async (req, res) => {
         fee,
         b.currency !== undefined ? b.currency : existing.currency,
         pricingTiersJson,
-        b.earlyBirdFee !== undefined ? (b.earlyBirdFee ? Number(b.earlyBirdFee) : null) : existing.early_bird_fee,
+        earlyBirdFee,
         b.upiId !== undefined ? b.upiId : existing.upi_id,
         b.payeeName !== undefined ? b.payeeName : existing.payee_name,
         b.qrAssetPath !== undefined ? b.qrAssetPath : (b.paymentQr !== undefined ? b.paymentQr : (b.paymentQrUrl !== undefined ? b.paymentQrUrl : existing.qr_asset_path)),
@@ -791,7 +801,7 @@ router.put('/:slug', async (req, res) => {
         b.promoVideoUrl !== undefined ? b.promoVideoUrl : existing.promo_video_url,
         regEnabled,
         b.registrationButtonText !== undefined ? b.registrationButtonText : (b.regButtonText !== undefined ? b.regButtonText : existing.reg_button_text),
-        b.maxRegistrations !== undefined ? Number(b.maxRegistrations) : existing.max_registrations,
+        maxRegistrations,
         b.confirmationMessage !== undefined ? b.confirmationMessage : existing.confirmation_message,
         categoriesJson,
         b.contactEmail !== undefined ? b.contactEmail : existing.contact_email,
@@ -816,7 +826,10 @@ router.put('/:slug', async (req, res) => {
     );
 
     if (b.ticketing && typeof b.ticketing === 'object') {
-      await ticketingDb.upsertEventTicketingConfig(existing.slug, b.ticketing);
+      const existingTicketing = await ticketingDb.getEventTicketingConfig(existing.slug).catch(() => null);
+      if (b.ticketing.enabled || (existingTicketing && existingTicketing.enabled)) {
+        await ticketingDb.upsertEventTicketingConfig(existing.slug, b.ticketing);
+      }
     }
 
     const updated = await getEventBySlug(existing.slug);
@@ -824,7 +837,7 @@ router.put('/:slug', async (req, res) => {
     return res.json({ success: true, message: 'Event updated successfully.', event: { ...updated, ticketing } });
   } catch (err) {
     console.error('[Admin Events] Update error:', err);
-    return res.status(500).json({ success: false, error: 'Failed to update event.' });
+    return res.status(500).json({ success: false, error: err.message ? `Failed to update event: ${err.message}` : 'Failed to update event.' });
   }
 });
 

@@ -4,7 +4,33 @@
  * concurrency-safe payment approval, and local-store fallback for dev/tests.
  */
 const crypto = require('crypto');
+const fs = require('fs');
+const path = require('path');
 const { pool, ensureSchema, getLocalStore, saveLocalStore, getEventBySlug } = require('../db');
+
+let ticketingSchemaPromise = null;
+async function ensureTicketingSchema() {
+  await ensureSchema();
+  if (!pool) return;
+  if (!ticketingSchemaPromise) {
+    ticketingSchemaPromise = (async () => {
+      const migrationPath = path.join(__dirname, '..', 'migrations', '001_ticketing_schema.sql');
+      if (!fs.existsSync(migrationPath)) return;
+      const sql = fs.readFileSync(migrationPath, 'utf8').replace(/--[^\r\n]*/g, '');
+      const stmts = sql.split(';').map(s => s.trim()).filter(Boolean);
+      for (const stmt of stmts) {
+        await pool.query(stmt);
+      }
+      // Drop legacy cross-table FK if an earlier deployment created it with case-sensitive mismatch
+      await pool.query(`ALTER TABLE event_ticket_configs DROP CONSTRAINT IF EXISTS event_ticket_configs_event_slug_fkey`).catch(() => {});
+      await pool.query(`ALTER TABLE event_ticket_types DROP CONSTRAINT IF EXISTS event_ticket_types_event_slug_fkey`).catch(() => {});
+    })().catch(err => {
+      ticketingSchemaPromise = null;
+      console.warn('[TicketingDB] Schema init notice:', err.message);
+    });
+  }
+  await ticketingSchemaPromise;
+}
 
 // ─── In-Process Mutex for Local Store Concurrency Protection ──────────────────
 let localMutexChain = Promise.resolve();
@@ -222,7 +248,7 @@ function formatTicketingConfigOutput(cfg, types = []) {
 async function getEventTicketingConfig(eventSlug) {
   if (!eventSlug) return formatTicketingConfigOutput(null, []);
   const cleanSlug = String(eventSlug).trim().toLowerCase();
-  await ensureSchema();
+  await ensureTicketingSchema();
 
   if (pool) {
     try {
@@ -244,13 +270,13 @@ async function getEventTicketingConfig(eventSlug) {
 async function upsertEventTicketingConfig(eventSlug, input = {}) {
   const cleanSlug = String(eventSlug).trim().toLowerCase();
   const now = new Date().toISOString();
-  await ensureSchema();
+  await ensureTicketingSchema();
 
   const ticketingEnabled = input.enabled ? 1 : 0;
   const totalCapacity = Math.max(0, parseInt(input.totalCapacity, 10) || 0);
   const salesClosedManual = input.salesClosedManual ? 1 : 0;
-  const salesOpenAt = (input.salesOpenAt || '').trim() || null;
-  const salesCloseAt = (input.salesCloseAt || '').trim() || null;
+  const salesOpenAt = (input.salesOpenAt && typeof input.salesOpenAt === 'string' ? input.salesOpenAt.trim() : '') || null;
+  const salesCloseAt = (input.salesCloseAt && typeof input.salesCloseAt === 'string' ? input.salesCloseAt.trim() : '') || null;
   const hostsPerformersArr = Array.isArray(input.hostsPerformers)
     ? input.hostsPerformers.map(s => String(s || '').trim()).filter(Boolean)
     : [];
@@ -267,13 +293,24 @@ async function upsertEventTicketingConfig(eventSlug, input = {}) {
   const singleIn = incomingTypes.find(t => t.typeKey === 'single') || input.singlePass || {};
   const coupleIn = incomingTypes.find(t => t.typeKey === 'couple') || input.couplePass || {};
 
+  const safePrice = (v, def) => {
+    if (v === undefined || v === null || v === '') return def;
+    const n = Number(v);
+    return Number.isFinite(n) && n >= 0 ? Math.round(n) : def;
+  };
+  const safeQty = (v, def) => {
+    if (v === undefined || v === null || v === '') return def;
+    const n = parseInt(v, 10);
+    return Number.isFinite(n) && n >= 0 ? n : def;
+  };
+
   const normalizedTypes = [
     {
       type_key: 'single',
       enabled: singleIn.enabled !== false ? 1 : 0,
       name: String(singleIn.name || 'Single Pass').trim() || 'Single Pass',
-      price: Math.max(0, Math.round(Number(singleIn.price !== undefined ? singleIn.price : 499))),
-      available_quantity: Math.max(0, parseInt(singleIn.availableQuantity !== undefined ? singleIn.availableQuantity : 100, 10) || 0),
+      price: safePrice(singleIn.price, 499),
+      available_quantity: safeQty(singleIn.availableQuantity, 100),
       admits_count: 1,
       description: String(singleIn.description || '').trim(),
       display_order: 1
@@ -282,8 +319,8 @@ async function upsertEventTicketingConfig(eventSlug, input = {}) {
       type_key: 'couple',
       enabled: coupleIn.enabled !== false ? 1 : 0,
       name: String(coupleIn.name || 'Couple Pass').trim() || 'Couple Pass',
-      price: Math.max(0, Math.round(Number(coupleIn.price !== undefined ? coupleIn.price : 899))),
-      available_quantity: Math.max(0, parseInt(coupleIn.availableQuantity !== undefined ? coupleIn.availableQuantity : 50, 10) || 0),
+      price: safePrice(coupleIn.price, 899),
+      available_quantity: safeQty(coupleIn.availableQuantity, 50),
       admits_count: 2,
       description: String(coupleIn.description || '').trim(),
       display_order: 2
@@ -414,7 +451,7 @@ async function upsertEventTicketingConfig(eventSlug, input = {}) {
 // ─── Booking Creation (Atomic, Server-Calculated Price & Inventory Guard) ──────
 
 async function createTicketBooking(input) {
-  await ensureSchema();
+  await ensureTicketingSchema();
   const cleanSlug = String(input.eventSlug || '').trim().toLowerCase();
   const cleanEmail = String(input.customerEmail || '').trim().toLowerCase();
   const cleanPhone = String(input.customerPhone || '').replace(/\D/g, '');
@@ -661,7 +698,7 @@ async function createTicketBooking(input) {
 // ─── Atomic Payment Approval & Ticket Issuance ────────────────────────────────
 
 async function approveTicketBooking(bookingId, adminEmail = 'admin') {
-  await ensureSchema();
+  await ensureTicketingSchema();
   const cleanBookingId = String(bookingId || '').trim().toUpperCase();
   const now = new Date().toISOString();
 
@@ -886,7 +923,7 @@ async function approveTicketBooking(bookingId, adminEmail = 'admin') {
 // ─── Reject Booking ───────────────────────────────────────────────────────────
 
 async function rejectTicketBooking(bookingId, { reason = '', allowResubmit = false, adminEmail = 'admin' } = {}) {
-  await ensureSchema();
+  await ensureTicketingSchema();
   const cleanBookingId = String(bookingId || '').trim().toUpperCase();
   const now = new Date().toISOString();
   const allowInt = allowResubmit ? 1 : 0;
@@ -958,7 +995,7 @@ async function rejectTicketBooking(bookingId, { reason = '', allowResubmit = fal
 // ─── Resubmit Payment Proof ───────────────────────────────────────────────────
 
 async function resubmitBookingProof(statusToken, { utrNumber, screenshotRef, screenshotMime, screenshotName }) {
-  await ensureSchema();
+  await ensureTicketingSchema();
   const cleanToken = String(statusToken || '').trim();
   const cleanUtr = String(utrNumber || '').trim().toUpperCase();
   const now = new Date().toISOString();
@@ -1049,7 +1086,7 @@ async function resubmitBookingProof(statusToken, { utrNumber, screenshotRef, scr
 // ─── Queries & Admin Listing ──────────────────────────────────────────────────
 
 async function updateBookingEmailTimestamps(bookingId, fields = {}) {
-  await ensureSchema();
+  await ensureTicketingSchema();
   const cleanId = String(bookingId || '').trim().toUpperCase();
   const now = new Date().toISOString();
 
@@ -1081,7 +1118,7 @@ async function updateBookingEmailTimestamps(bookingId, fields = {}) {
 }
 
 async function getBookingByStatusToken(token) {
-  await ensureSchema();
+  await ensureTicketingSchema();
   const cleanToken = String(token || '').trim();
   if (!cleanToken) return null;
 
@@ -1101,7 +1138,7 @@ async function getBookingByStatusToken(token) {
 }
 
 async function getBookingByIdAdmin(bookingId) {
-  await ensureSchema();
+  await ensureTicketingSchema();
   const cleanId = String(bookingId || '').trim().toUpperCase();
   if (!cleanId) return null;
 
@@ -1121,7 +1158,7 @@ async function getBookingByIdAdmin(bookingId) {
 }
 
 async function listBookingsAdmin(filters = {}) {
-  await ensureSchema();
+  await ensureTicketingSchema();
   const {
     eventSlug = '',
     ticketType = 'ALL',
@@ -1282,7 +1319,7 @@ async function listBookingsAdmin(filters = {}) {
 // ─── Digital Ticket Verification & Check-in ───────────────────────────────────
 
 async function verifyTicketToken(validationToken) {
-  await ensureSchema();
+  await ensureTicketingSchema();
   const cleanToken = String(validationToken || '').trim();
   if (!cleanToken) return null;
 
@@ -1324,7 +1361,7 @@ async function verifyTicketToken(validationToken) {
 }
 
 async function checkinTicketToken(validationToken, actor = 'admin') {
-  await ensureSchema();
+  await ensureTicketingSchema();
   const cleanToken = String(validationToken || '').trim();
   const now = new Date().toISOString();
 

@@ -6,7 +6,7 @@
 
 CREATE TABLE IF NOT EXISTS event_ticket_configs (
   id SERIAL PRIMARY KEY,
-  event_slug TEXT UNIQUE NOT NULL REFERENCES events(slug) ON DELETE CASCADE,
+  event_slug TEXT UNIQUE NOT NULL,
   ticketing_enabled INTEGER NOT NULL DEFAULT 0,
   total_capacity INTEGER NOT NULL DEFAULT 0,
   sales_closed_manual INTEGER NOT NULL DEFAULT 0,
@@ -29,7 +29,7 @@ CREATE INDEX IF NOT EXISTS idx_ticket_cfg_enabled ON event_ticket_configs(ticket
 
 CREATE TABLE IF NOT EXISTS event_ticket_types (
   id SERIAL PRIMARY KEY,
-  event_slug TEXT NOT NULL REFERENCES events(slug) ON DELETE CASCADE,
+  event_slug TEXT NOT NULL,
   type_key TEXT NOT NULL,
   enabled INTEGER NOT NULL DEFAULT 1,
   name TEXT NOT NULL,

@@ -178,6 +178,44 @@ async function runTicketingTests() {
     }, adminHeaders);
     assert(createDisabledRes.status === 201, 'Created event with ticket sales disabled');
 
+    // Verify SQL migration parser includes event_ticket_configs (first statement after comments)
+    const migSql = fs.readFileSync(path.join(__dirname, '..', 'server', 'migrations', '001_ticketing_schema.sql'), 'utf8')
+      .replace(/--[^\r\n]*/g, '');
+    const migStmts = migSql.split(';').map(s => s.trim()).filter(Boolean);
+    assert(migStmts.some(s => s.includes('CREATE TABLE IF NOT EXISTS event_ticket_configs')), 'Migration SQL parser includes CREATE TABLE event_ticket_configs');
+
+    // Update disabled event WITHOUT ticketing payload (backward compatibility)
+    const updateNoTicketingRes = await request({ method: 'PUT', path: `/api/admin/events/${disabledSlug}` }, {
+      name: 'Legacy Performer Only Event (Updated)',
+      title: 'Legacy Performer Only Event (Updated)',
+      date: '23 December 2026',
+      time: '7:00 PM IST',
+      venue: 'Online',
+      fee: '',
+      earlyBirdPrice: ''
+    }, adminHeaders);
+    assert(updateNoTicketingRes.status === 200 && updateNoTicketingRes.json?.event?.name === 'Legacy Performer Only Event (Updated)', 'Updating event without ticketing payload succeeds');
+
+    // Update disabled event WITH ticketing: { enabled: false }
+    const updateDisabledTicketingRes = await request({ method: 'PUT', path: `/api/admin/events/${disabledSlug}` }, {
+      name: 'Legacy Performer Only Event',
+      title: 'Legacy Performer Only Event',
+      date: '22 December 2026',
+      time: '6:00 PM IST',
+      ticketing: { enabled: false }
+    }, adminHeaders);
+    assert(updateDisabledTicketingRes.status === 200, 'Updating event with ticketing.enabled=false succeeds');
+
+    // Update enabled event via PUT /api/admin/events/:slug and verify ticketing persists
+    const updateEnabledEventRes = await request({ method: 'PUT', path: `/api/admin/events/${enabledSlug}` }, {
+      name: 'Ticketing Test Showcase Updated',
+      title: 'Ticketing Test Showcase Updated',
+      date: '20 December 2026',
+      time: '7:30 PM IST',
+      venue: 'The Piano Man, New Delhi'
+    }, adminHeaders);
+    assert(updateEnabledEventRes.status === 200 && updateEnabledEventRes.json?.event?.ticketing?.enabled === true, 'Updating event fields without ticketing payload preserves existing ticketing config');
+
     // Verify public endpoints for enabled vs disabled
     const pubEnabled = await request({ method: 'GET', path: `/api/tickets/event/${enabledSlug}` });
     assert(pubEnabled.status === 200 && pubEnabled.json?.ticketing?.paymentQrUrl === customQrUrl, 'Public ticketing API returns event-specific QR (not global QR)');
