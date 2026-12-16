@@ -163,60 +163,104 @@
       }
     }
 
-    // 4. Hero Action CTAs
-    const bookPassBtn = document.getElementById('heroBookPassBtn');
-    const bookPassBtnText = document.getElementById('heroBookPassBtnText');
-    const ctaPrimary = document.getElementById('heroCtaPrimary');
-    const ctaPrimaryText = document.getElementById('heroCtaPrimaryText');
+    // 4. Hero & Details Action CTAs (Strictly mutually exclusive single CTA)
+    function resolveFallbackPrimaryCta(eventObj) {
+      if (!eventObj) return { mode: 'NONE', showButton: false };
+      if (eventObj.primaryCta && typeof eventObj.primaryCta === 'object') {
+        return eventObj.primaryCta;
+      }
+      const slugEnc = encodeURIComponent(eventObj.slug || '');
+      const isExternal = eventObj.registrationProvider === 'external';
+      const regOpen = Boolean(eventObj.registrationOpen);
+      const ticketingEnabled = !isExternal && Boolean(eventObj.ticketing && eventObj.ticketing.enabled);
+
+      if (isExternal) {
+        if (regOpen && eventObj.externalRegistrationUrl) {
+          return {
+            mode: 'EXTERNAL_REG',
+            showButton: true,
+            label: eventObj.registrationButtonText || 'REGISTER NOW ↗',
+            href: eventObj.externalRegistrationUrl,
+            target: eventObj.externalOpenNewTab !== false ? '_blank' : null,
+            rel: eventObj.externalOpenNewTab !== false ? 'noopener noreferrer' : null,
+            disabled: false,
+            variant: 'external'
+          };
+        }
+        if (eventObj.isCompleted) {
+          return { mode: 'COMPLETED', showButton: true, label: 'DOWNLOAD CERTIFICATE', href: `/certificate?event=${slugEnc}`, variant: 'completed' };
+        }
+        return { mode: 'NONE', showButton: false };
+      }
+
+      if (ticketingEnabled) {
+        const salesStatus = eventObj.ticketing.salesStatus || 'DISABLED';
+        if (salesStatus === 'SOLD_OUT') {
+          return { mode: 'TICKETING_CLOSED', showButton: true, label: 'PASSES SOLD OUT', href: `/event/${slugEnc}/book`, disabled: true, variant: 'ticketing-closed' };
+        }
+        if (salesStatus === 'MANUALLY_CLOSED' || salesStatus === 'SALES_ENDED' || salesStatus === 'NOT_STARTED') {
+          return { mode: 'TICKETING_CLOSED', showButton: true, label: 'TICKET SALES CLOSED', href: `/event/${slugEnc}/book`, disabled: true, variant: 'ticketing-closed' };
+        }
+        return { mode: 'TICKETING_OPEN', showButton: true, label: 'BOOK YOUR PASS', href: `/event/${slugEnc}/book`, disabled: false, variant: 'ticketing-open' };
+      }
+
+      if (eventObj.registrationProvider === 'internal' && regOpen) {
+        return { mode: 'INTERNAL_REG', showButton: true, label: eventObj.registrationButtonText || 'REGISTER NOW', href: `/register?event=${slugEnc}`, disabled: false, variant: 'internal' };
+      }
+
+      if (eventObj.isCompleted) {
+        return { mode: 'COMPLETED', showButton: true, label: 'DOWNLOAD CERTIFICATE', href: `/certificate?event=${slugEnc}`, variant: 'completed' };
+      }
+
+      return { mode: 'NONE', showButton: false };
+    }
+
+    function buildPrimaryCtaElement(ctaCfg, id, extraStyle) {
+      const el = document.createElement(ctaCfg.disabled ? 'span' : 'a');
+      el.className = 'cta';
+      el.id = id;
+      if (!ctaCfg.disabled && ctaCfg.href) {
+        el.href = ctaCfg.href;
+        if (ctaCfg.target) el.setAttribute('target', ctaCfg.target);
+        if (ctaCfg.rel) el.setAttribute('rel', ctaCfg.rel);
+      }
+      if (ctaCfg.mode === 'TICKETING_OPEN') {
+        el.style.cssText = `background: #e4ad57; color: #0d0c0a; box-shadow: 0 8px 26px rgba(228, 173, 87, 0.35);${extraStyle || ''}`;
+      } else if (ctaCfg.mode === 'TICKETING_CLOSED') {
+        el.style.cssText = `background: rgba(255, 255, 255, 0.08); color: #d8cebe; border: 1px solid rgba(255, 255, 255, 0.16); cursor: default;${extraStyle || ''}`;
+      } else if (extraStyle) {
+        el.style.cssText = extraStyle;
+      }
+
+      const span = document.createElement('span');
+      span.id = `${id}Text`;
+      span.textContent = ctaCfg.label || '';
+      el.appendChild(span);
+
+      if (!ctaCfg.disabled) {
+        const arrow = document.createElement('b');
+        arrow.textContent = ctaCfg.mode === 'EXTERNAL_REG' ? '↗' : '→';
+        el.appendChild(arrow);
+      }
+      return el;
+    }
+
+    const primaryCta = resolveFallbackPrimaryCta(evt);
+    const heroActions = document.getElementById('heroActions');
     const ctaSecondary = document.getElementById('heroCtaSecondary');
     const ctaSecondaryText = document.getElementById('heroCtaSecondaryText');
 
-    if (bookPassBtn && bookPassBtnText) {
-      if (evt.ticketing && evt.ticketing.enabled) {
-        bookPassBtn.href = `/event/${encodeURIComponent(evt.slug)}/book`;
-        if (evt.ticketing.salesStatus === 'SOLD_OUT') {
-          bookPassBtnText.textContent = 'PASSES SOLD OUT';
-          bookPassBtn.style.opacity = '0.75';
-        } else if (evt.ticketing.salesStatus === 'MANUALLY_CLOSED' || evt.ticketing.salesStatus === 'SALES_ENDED') {
-          bookPassBtnText.textContent = 'TICKET SALES CLOSED';
-          bookPassBtn.style.opacity = '0.75';
-        } else {
-          bookPassBtnText.textContent = 'BOOK YOUR PASS';
-          bookPassBtn.style.opacity = '1';
-        }
-        bookPassBtn.style.display = 'inline-flex';
-      } else {
-        bookPassBtn.style.display = 'none';
-      }
-    }
+    if (heroActions) {
+      const prevHeroPrimary = document.getElementById('heroPrimaryCta');
+      if (prevHeroPrimary) prevHeroPrimary.remove();
 
-    if (ctaPrimary && ctaPrimaryText) {
-      ctaPrimary.removeAttribute('target');
-      ctaPrimary.removeAttribute('rel');
-      ctaPrimary.style.opacity = '1';
-
-      if (evt.registrationOpen) {
-        if (evt.isExternalRegistration && evt.externalRegistrationUrl) {
-          ctaPrimary.href = evt.externalRegistrationUrl;
-          if (evt.externalOpenNewTab !== false) {
-            ctaPrimary.setAttribute('target', '_blank');
-            ctaPrimary.setAttribute('rel', 'noopener noreferrer');
-          }
-          ctaPrimaryText.textContent = evt.registrationButtonText || 'REGISTER NOW ↗';
+      if (primaryCta.showButton && primaryCta.label) {
+        const heroPrimaryEl = buildPrimaryCtaElement(primaryCta, 'heroPrimaryCta', '');
+        if (ctaSecondary && ctaSecondary.parentNode === heroActions) {
+          heroActions.insertBefore(heroPrimaryEl, ctaSecondary);
         } else {
-          ctaPrimary.href = `/register?event=${encodeURIComponent(evt.slug)}`;
-          ctaPrimaryText.textContent = evt.registrationButtonText || 'REGISTER NOW';
+          heroActions.prepend(heroPrimaryEl);
         }
-        ctaPrimary.style.display = 'inline-flex';
-      } else if (evt.isCompleted) {
-        ctaPrimary.href = `/certificate?event=${encodeURIComponent(evt.slug)}`;
-        ctaPrimaryText.textContent = 'DOWNLOAD CERTIFICATE';
-        ctaPrimary.style.display = 'inline-flex';
-      } else {
-        ctaPrimary.href = `/events`;
-        ctaPrimaryText.textContent = 'VIEW ALL EVENTS';
-        ctaPrimary.style.opacity = '0.9';
-        ctaPrimary.style.display = 'inline-flex';
       }
     }
 
@@ -225,26 +269,36 @@
       ctaSecondaryText.textContent = 'VIEW EVENT GALLERY';
     }
 
-    // 5. Update nav bar CTA button
-    const navRegBtn = document.querySelector('.nav-reg-btn');
+    const detailsActions = document.getElementById('detailsActions');
+    if (detailsActions) {
+      const prevDetailsPrimary = document.getElementById('detailsPrimaryCta');
+      if (prevDetailsPrimary) prevDetailsPrimary.remove();
+      if (primaryCta.showButton && primaryCta.label && !primaryCta.disabled) {
+        const detailsPrimaryEl = buildPrimaryCtaElement(primaryCta, 'detailsPrimaryCta', ' padding: 13px 28px; font-weight: 700;');
+        detailsActions.prepend(detailsPrimaryEl);
+      }
+    }
+
+    // 5. Update nav bar CTA button cleanly (remove if neither registration nor open ticketing is active)
+    const navRegBtn = document.getElementById('navRegBtn') || document.querySelector('.nav-reg-btn');
     if (navRegBtn) {
       navRegBtn.removeAttribute('target');
       navRegBtn.removeAttribute('rel');
-      if (evt.registrationOpen) {
-        if (evt.isExternalRegistration && evt.externalRegistrationUrl) {
-          navRegBtn.href = evt.externalRegistrationUrl;
-          if (evt.externalOpenNewTab !== false) {
-            navRegBtn.setAttribute('target', '_blank');
-            navRegBtn.setAttribute('rel', 'noopener noreferrer');
-          }
+      if (primaryCta.mode === 'EXTERNAL_REG' || primaryCta.mode === 'INTERNAL_REG' || primaryCta.mode === 'TICKETING_OPEN' || primaryCta.mode === 'COMPLETED') {
+        navRegBtn.href = primaryCta.href;
+        if (primaryCta.target) navRegBtn.setAttribute('target', primaryCta.target);
+        if (primaryCta.rel) navRegBtn.setAttribute('rel', primaryCta.rel);
+        if (primaryCta.mode === 'COMPLETED') {
+          navRegBtn.textContent = 'GET CERTIFICATE';
+        } else if (primaryCta.mode === 'EXTERNAL_REG') {
           navRegBtn.textContent = 'REGISTER NOW ↗';
+        } else if (primaryCta.mode === 'TICKETING_OPEN') {
+          navRegBtn.textContent = 'BOOK YOUR PASS';
         } else {
-          navRegBtn.href = `/register?event=${encodeURIComponent(evt.slug)}`;
           navRegBtn.textContent = 'REGISTER NOW';
         }
-      } else if (evt.isCompleted) {
-        navRegBtn.href = `/certificate?event=${encodeURIComponent(evt.slug)}`;
-        navRegBtn.textContent = 'GET CERTIFICATE';
+      } else {
+        navRegBtn.remove();
       }
     }
 

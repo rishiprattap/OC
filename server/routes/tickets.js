@@ -58,6 +58,13 @@ router.get('/event/:slug', async (req, res) => {
     if (!evt) {
       return res.status(404).json({ success: false, error: 'Event not found.' });
     }
+    if (evt.registration_provider === 'external') {
+      return res.status(404).json({
+        success: false,
+        ticketingEnabled: false,
+        error: 'External registration is configured for this event. Internal ticketing is disabled.'
+      });
+    }
 
     const ticketing = await ticketingDb.getEventTicketingConfig(evt.slug);
     if (!ticketing.enabled) {
@@ -130,6 +137,12 @@ router.post('/bookings', upload.single('screenshot'), async (req, res) => {
     const evt = await getEventBySlug(eventSlug);
     if (!evt) {
       return res.status(404).json({ success: false, error: 'Event not found.' });
+    }
+    if (evt.registration_provider === 'external') {
+      return res.status(400).json({
+        success: false,
+        error: 'External registration is configured for this event. Internal pass booking is unavailable.'
+      });
     }
 
     // Validate Customer Details

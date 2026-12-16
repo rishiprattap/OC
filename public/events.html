@@ -853,9 +853,46 @@
           const venueStr = evt.venue || evt.venueName || (type === 'ONLINE' ? 'Online (Google Meet)' : 'New Delhi');
           const feeStr = evt.fee ? `₹${evt.fee}` : 'Free';
 
+          const resolveEventsPageCta = (eventItem, regOpenFlag, isDoneFlag) => {
+            if (eventItem.primaryCta && typeof eventItem.primaryCta === 'object') {
+              return eventItem.primaryCta;
+            }
+            const slugEnc = encodeURIComponent(eventItem.slug || '');
+            const isExternal = eventItem.registrationProvider === 'external';
+            const ticketingEnabled = !isExternal && Boolean(eventItem.ticketing && eventItem.ticketing.enabled);
+            if (isExternal) {
+              if (regOpenFlag && eventItem.externalRegistrationUrl) {
+                const platform = eventItem.externalPlatformName || 'BookMyShow';
+                return {
+                  mode: 'EXTERNAL_REG',
+                  showButton: true,
+                  eventsCardLabel: `Book on ${platform} ↗`,
+                  href: eventItem.externalRegistrationUrl
+                };
+              }
+              return isDoneFlag ? { mode: 'COMPLETED', showButton: true } : { mode: 'NONE', showButton: false };
+            }
+            if (ticketingEnabled) {
+              const s = eventItem.ticketing.salesStatus || 'DISABLED';
+              if (s === 'SOLD_OUT') return { mode: 'TICKETING_CLOSED', showButton: true, eventsCardLabel: 'Passes Sold Out', label: 'PASSES SOLD OUT' };
+              if (s === 'MANUALLY_CLOSED' || s === 'SALES_ENDED' || s === 'NOT_STARTED') return { mode: 'TICKETING_CLOSED', showButton: true, eventsCardLabel: 'Ticket Sales Closed', label: 'TICKET SALES CLOSED' };
+              return { mode: 'TICKETING_OPEN', showButton: true, eventsCardLabel: 'Book Your Pass →', label: 'BOOK YOUR PASS', href: `/event/${slugEnc}/book` };
+            }
+            if (eventItem.registrationProvider === 'internal' && regOpenFlag) {
+              return { mode: 'INTERNAL_REG', showButton: true, eventsCardLabel: 'Register as Artist →', label: 'Register Now →', href: `/register?event=${slugEnc}` };
+            }
+            return isDoneFlag ? { mode: 'COMPLETED', showButton: true } : { mode: 'NONE', showButton: false };
+          };
+
+          const cta = resolveEventsPageCta(evt, open, completed);
+
           let statusBadgeHtml = '';
           if (completed) {
             statusBadgeHtml = `<span class="badge-status completed">✓ Concluded</span>`;
+          } else if (cta.mode === 'TICKETING_OPEN') {
+            statusBadgeHtml = `<span class="badge-status open">● Tickets Available</span>`;
+          } else if (cta.mode === 'TICKETING_CLOSED') {
+            statusBadgeHtml = `<span class="badge-status closed">${cta.label || 'Ticket Sales Closed'}</span>`;
           } else if (open) {
             statusBadgeHtml = `<span class="badge-status open">● Registration Open</span>`;
           } else {
@@ -864,32 +901,33 @@
 
           const typeBadgeHtml = `<span class="badge-type">${type === 'ONLINE' ? 'ONLINE OPEN MIC' : 'ON-GROUND SHOW'}</span>`;
 
-          // Buttons
+          // Mutually exclusive CTA rendering
           let actionBtns = '';
-          const hasTicketing = Boolean(evt.ticketing && evt.ticketing.enabled);
-          const bookPassHtml = hasTicketing
-            ? `<a class="btn-action" href="/event/${encodeURIComponent(evt.slug)}/book" style="background:#e4ad57; color:#0d0c0a; font-weight:800; border:none;">
-                 ${evt.ticketing.salesStatus === 'SOLD_OUT' ? 'Passes Sold Out' : 'Book Your Pass →'}
-               </a>`
-            : '';
-
-          if (open) {
-            if (evt.registrationProvider === 'external' && evt.externalRegistrationUrl) {
-              const platform = evt.externalPlatformName || 'BookMyShow';
-              actionBtns = `
-                ${bookPassHtml}
-                <a class="btn-action btn-primary" href="${evt.externalRegistrationUrl}" target="_blank" rel="noopener">
-                  Book on ${platform} ↗
-                </a>
-              `;
-            } else {
-              actionBtns = `
-                ${bookPassHtml}
-                <a class="btn-action btn-primary" href="/register?event=${encodeURIComponent(evt.slug)}">
-                  Register as Artist →
-                </a>
-              `;
-            }
+          if (cta.mode === 'EXTERNAL_REG' && cta.href) {
+            const platform = evt.externalPlatformName || 'BookMyShow';
+            actionBtns = `
+              <a class="btn-action btn-primary" href="${cta.href}" target="_blank" rel="noopener noreferrer">
+                ${cta.eventsCardLabel || `Book on ${platform} ↗`}
+              </a>
+            `;
+          } else if (cta.mode === 'TICKETING_OPEN') {
+            actionBtns = `
+              <a class="btn-action" href="/event/${encodeURIComponent(evt.slug)}/book" style="background:#e4ad57; color:#0d0c0a; font-weight:800; border:none;">
+                Book Your Pass →
+              </a>
+            `;
+          } else if (cta.mode === 'TICKETING_CLOSED') {
+            actionBtns = `
+              <span class="btn-action btn-secondary" style="opacity: 0.65; cursor: default;">
+                ${cta.eventsCardLabel || cta.label || 'Ticket Sales Closed'}
+              </span>
+            `;
+          } else if (cta.mode === 'INTERNAL_REG') {
+            actionBtns = `
+              <a class="btn-action btn-primary" href="/register?event=${encodeURIComponent(evt.slug)}">
+                Register as Artist →
+              </a>
+            `;
           } else if (completed) {
             actionBtns = `
               <div class="action-row">
@@ -900,12 +938,6 @@
                   Certificate ↗
                 </a>
               </div>
-            `;
-          } else {
-            actionBtns = bookPassHtml || `
-              <span class="btn-action btn-secondary" style="opacity: 0.65; cursor: default;">
-                Registration Closed
-              </span>
             `;
           }
 
@@ -1046,17 +1078,42 @@
             ${evt.venueAddress ? `<p><b>Address:</b> ${evt.venueAddress}</p>` : ''}
             ${evt.mapsUrl ? `<p><a href="${evt.mapsUrl}" target="_blank" rel="noopener" style="color:#e4ad57;">📍 Open Venue in Google Maps ↗</a></p>` : ''}
 
-            <div style="margin-top:24px; padding-top:16px; border-top:1px solid var(--line); display:flex; gap:12px; flex-wrap:wrap;">
-              ${open ? (
-                evt.registrationProvider === 'external' ? 
-                  `<a class="btn-action btn-primary" href="${evt.externalRegistrationUrl}" target="_blank" rel="noopener" style="flex:1;">Book on ${evt.externalPlatformName || 'BookMyShow'} ↗</a>` :
-                  `<a class="btn-action btn-primary" href="/register?event=${encodeURIComponent(evt.slug)}" style="flex:1;">Register Now →</a>`
-              ) : ''}
-              ${completed ? `
-                <a class="btn-action btn-secondary" href="/gallery" style="flex:1;">Browse Photo Gallery ↗</a>
-                <a class="btn-action btn-secondary" href="/certificate?event=${encodeURIComponent(evt.slug)}" style="flex:1;">Download Certificate ↗</a>
-              ` : ''}
-            </div>
+            ${(() => {
+              const cta = (evt.primaryCta && typeof evt.primaryCta === 'object') ? evt.primaryCta : null;
+              let modalCtaHtml = '';
+              if (cta) {
+                if (cta.mode === 'EXTERNAL_REG' && cta.href) {
+                  modalCtaHtml = `<a class="btn-action btn-primary" href="${cta.href}" target="_blank" rel="noopener noreferrer" style="flex:1;">${cta.eventsCardLabel || `Book on ${evt.externalPlatformName || 'BookMyShow'} ↗`}</a>`;
+                } else if (cta.mode === 'TICKETING_OPEN') {
+                  modalCtaHtml = `<a class="btn-action" href="/event/${encodeURIComponent(evt.slug)}/book" style="flex:1; background:#e4ad57; color:#0d0c0a; font-weight:800; border:none;">Book Your Pass →</a>`;
+                } else if (cta.mode === 'TICKETING_CLOSED') {
+                  modalCtaHtml = `<span class="btn-action btn-secondary" style="flex:1; opacity:0.65; cursor:default;">${cta.label || 'TICKET SALES CLOSED'}</span>`;
+                } else if (cta.mode === 'INTERNAL_REG') {
+                  modalCtaHtml = `<a class="btn-action btn-primary" href="/register?event=${encodeURIComponent(evt.slug)}" style="flex:1;">Register Now →</a>`;
+                } else if (cta.mode === 'COMPLETED' || completed) {
+                  modalCtaHtml = `
+                    <a class="btn-action btn-secondary" href="/gallery" style="flex:1;">Browse Photo Gallery ↗</a>
+                    <a class="btn-action btn-secondary" href="/certificate?event=${encodeURIComponent(evt.slug)}" style="flex:1;">Download Certificate ↗</a>
+                  `;
+                }
+              } else {
+                const isExt = evt.registrationProvider === 'external';
+                const hasTkt = !isExt && Boolean(evt.ticketing && evt.ticketing.enabled);
+                if (isExt && open && evt.externalRegistrationUrl) {
+                  modalCtaHtml = `<a class="btn-action btn-primary" href="${evt.externalRegistrationUrl}" target="_blank" rel="noopener noreferrer" style="flex:1;">Book on ${evt.externalPlatformName || 'BookMyShow'} ↗</a>`;
+                } else if (hasTkt) {
+                  modalCtaHtml = `<a class="btn-action" href="/event/${encodeURIComponent(evt.slug)}/book" style="flex:1; background:#e4ad57; color:#0d0c0a; font-weight:800; border:none;">Book Your Pass →</a>`;
+                } else if (evt.registrationProvider === 'internal' && open) {
+                  modalCtaHtml = `<a class="btn-action btn-primary" href="/register?event=${encodeURIComponent(evt.slug)}" style="flex:1;">Register Now →</a>`;
+                } else if (completed) {
+                  modalCtaHtml = `
+                    <a class="btn-action btn-secondary" href="/gallery" style="flex:1;">Browse Photo Gallery ↗</a>
+                    <a class="btn-action btn-secondary" href="/certificate?event=${encodeURIComponent(evt.slug)}" style="flex:1;">Download Certificate ↗</a>
+                  `;
+                }
+              }
+              return modalCtaHtml ? `<div style="margin-top:24px; padding-top:16px; border-top:1px solid var(--line); display:flex; gap:12px; flex-wrap:wrap;">${modalCtaHtml}</div>` : '';
+            })()}
           `;
         }
 

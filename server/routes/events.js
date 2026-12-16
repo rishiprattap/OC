@@ -163,8 +163,147 @@ function formatEventPublic(evt) {
   };
 }
 
+/**
+ * Resolve a single, mutually exclusive primary CTA for an event.
+ * Priority:
+ *   1. External registration provider (BookMyShow etc.) -> external REGISTER NOW only
+ *   2. Internal ticketing enabled -> BOOK YOUR PASS / PASSES SOLD OUT / TICKET SALES CLOSED only
+ *   3. Internal registration open -> internal REGISTER NOW only
+ *   4. Completed event -> DOWNLOAD CERTIFICATE only
+ *   5. Otherwise -> NONE (no registration or ticketing CTA button shown)
+ */
+function resolveEventPrimaryCta(formattedEvt) {
+  if (!formattedEvt) {
+    return { mode: 'NONE', showButton: false, label: null, eventsCardLabel: null, href: null, target: null, rel: null, disabled: true, variant: 'none' };
+  }
+
+  const slugEnc = encodeURIComponent(formattedEvt.slug || '');
+  const isExternal = formattedEvt.registrationProvider === 'external';
+  const regOpen = Boolean(formattedEvt.registrationOpen);
+  const ticketingEnabled = !isExternal && Boolean(formattedEvt.ticketing && formattedEvt.ticketing.enabled);
+
+  if (isExternal) {
+    if (regOpen && formattedEvt.externalRegistrationUrl) {
+      const platform = formattedEvt.externalPlatformName || 'BookMyShow';
+      const openNewTab = formattedEvt.externalOpenNewTab !== false;
+      return {
+        mode: 'EXTERNAL_REG',
+        showButton: true,
+        label: formattedEvt.registrationButtonText || 'REGISTER NOW ↗',
+        eventsCardLabel: `Book on ${platform} ↗`,
+        href: formattedEvt.externalRegistrationUrl,
+        target: openNewTab ? '_blank' : null,
+        rel: openNewTab ? 'noopener noreferrer' : null,
+        disabled: false,
+        variant: 'external'
+      };
+    }
+    if (formattedEvt.isCompleted) {
+      return {
+        mode: 'COMPLETED',
+        showButton: true,
+        label: 'DOWNLOAD CERTIFICATE',
+        eventsCardLabel: null,
+        href: `/certificate?event=${slugEnc}`,
+        target: null,
+        rel: null,
+        disabled: false,
+        variant: 'completed'
+      };
+    }
+    return { mode: 'NONE', showButton: false, label: null, eventsCardLabel: null, href: null, target: null, rel: null, disabled: true, variant: 'none' };
+  }
+
+  if (ticketingEnabled) {
+    const salesStatus = formattedEvt.ticketing.salesStatus || 'DISABLED';
+    if (salesStatus === 'SOLD_OUT') {
+      return {
+        mode: 'TICKETING_CLOSED',
+        showButton: true,
+        label: 'PASSES SOLD OUT',
+        eventsCardLabel: 'Passes Sold Out',
+        href: `/event/${slugEnc}/book`,
+        target: null,
+        rel: null,
+        disabled: true,
+        variant: 'ticketing-closed',
+        salesStatus
+      };
+    }
+    if (salesStatus === 'MANUALLY_CLOSED' || salesStatus === 'SALES_ENDED' || salesStatus === 'NOT_STARTED') {
+      return {
+        mode: 'TICKETING_CLOSED',
+        showButton: true,
+        label: 'TICKET SALES CLOSED',
+        eventsCardLabel: 'Ticket Sales Closed',
+        href: `/event/${slugEnc}/book`,
+        target: null,
+        rel: null,
+        disabled: true,
+        variant: 'ticketing-closed',
+        salesStatus
+      };
+    }
+    return {
+      mode: 'TICKETING_OPEN',
+      showButton: true,
+      label: 'BOOK YOUR PASS',
+      eventsCardLabel: 'Book Your Pass →',
+      href: `/event/${slugEnc}/book`,
+      target: null,
+      rel: null,
+      disabled: false,
+      variant: 'ticketing-open',
+      salesStatus
+    };
+  }
+
+  if (formattedEvt.registrationProvider === 'internal' && regOpen) {
+    return {
+      mode: 'INTERNAL_REG',
+      showButton: true,
+      label: formattedEvt.registrationButtonText || 'REGISTER NOW',
+      eventsCardLabel: 'Register as Artist →',
+      href: `/register?event=${slugEnc}`,
+      target: null,
+      rel: null,
+      disabled: false,
+      variant: 'internal'
+    };
+  }
+
+  if (formattedEvt.isCompleted) {
+    return {
+      mode: 'COMPLETED',
+      showButton: true,
+      label: 'DOWNLOAD CERTIFICATE',
+      eventsCardLabel: null,
+      href: `/certificate?event=${slugEnc}`,
+      target: null,
+      rel: null,
+      disabled: false,
+      variant: 'completed'
+    };
+  }
+
+  return { mode: 'NONE', showButton: false, label: null, eventsCardLabel: null, href: null, target: null, rel: null, disabled: true, variant: 'none' };
+}
+
 async function attachTicketingPublic(formattedEvt) {
   if (!formattedEvt || !formattedEvt.slug) return formattedEvt;
+  if (formattedEvt.registrationProvider === 'external') {
+    formattedEvt.ticketing = {
+      enabled: false,
+      isAvailable: false,
+      salesStatus: 'DISABLED',
+      availabilityReason: '',
+      remainingInventory: 0,
+      startingPrice: null,
+      ticketTypes: []
+    };
+    formattedEvt.primaryCta = resolveEventPrimaryCta(formattedEvt);
+    return formattedEvt;
+  }
   try {
     const tCfg = await ticketingDb.getEventTicketingConfig(formattedEvt.slug);
     const enabledTypes = (tCfg.ticketTypes || []).filter(t => t.enabled);
@@ -187,6 +326,7 @@ async function attachTicketingPublic(formattedEvt) {
   } catch (_) {
     formattedEvt.ticketing = { enabled: false, isAvailable: false, salesStatus: 'DISABLED' };
   }
+  formattedEvt.primaryCta = resolveEventPrimaryCta(formattedEvt);
   return formattedEvt;
 }
 
@@ -303,3 +443,4 @@ router.get('/:slug/gallery', async (req, res) => {
 module.exports = router;
 module.exports.formatEventPublic = formatEventPublic;
 module.exports.attachTicketingPublic = attachTicketingPublic;
+module.exports.resolveEventPrimaryCta = resolveEventPrimaryCta;

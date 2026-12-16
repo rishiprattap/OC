@@ -494,10 +494,101 @@ async function runTicketingTests() {
     const adminHtml = await request({ method: 'GET', path: '/admin' });
     assert(adminHtml.status === 200 && adminHtml.raw.includes('Ticket Sales') && adminHtml.raw.includes('8. Ticketing &amp; Sales'), 'Admin dashboard contains Ticket Sales sidebar tab and Event Ticketing & Sales config');
 
+    // 11. Mutually Exclusive Event CTA Resolution across all 4 event modes
+    console.log('\n>>> [11/11] Testing Mutually Exclusive Event CTA Resolution...');
+    const extCtaSlug = `${testPrefix}-ext-cta`;
+    const noneCtaSlug = `${testPrefix}-none-cta`;
+
+    // Case A: BookMyShow / external event (even if ticketing was enabled alongside it) -> external REGISTER NOW only
+    const extEvtRes = await request({ method: 'POST', path: '/api/admin/events' }, {
+      slug: extCtaSlug,
+      name: 'BookMyShow CTA Test Event',
+      title: 'BookMyShow Exclusive Night',
+      status: 'Registration Open',
+      registrationProvider: 'external',
+      externalRegistrationUrl: 'https://in.bookmyshow.com/events/oc-test/ET112233',
+      externalPlatformName: 'BookMyShow',
+      registrationButtonText: 'REGISTER NOW',
+      ticketing: { enabled: true, totalCapacity: 50, singlePass: { enabled: true, price: 299 } }
+    }, adminHeaders);
+    assert(extEvtRes.status === 201, 'Created external registration event');
+    const extPub = await request({ method: 'GET', path: `/api/events/${extCtaSlug}` });
+    assert(
+      extPub.status === 200 &&
+      extPub.json?.event?.ticketing?.enabled === false &&
+      extPub.json?.event?.primaryCta?.mode === 'EXTERNAL_REG' &&
+      extPub.json?.event?.primaryCta?.href === 'https://in.bookmyshow.com/events/oc-test/ET112233',
+      'External BookMyShow event suppresses ticketing and resolves primaryCta to EXTERNAL_REG'
+    );
+    const extTktApi = await request({ method: 'GET', path: `/api/tickets/event/${extCtaSlug}` });
+    assert(extTktApi.status === 404, 'External event returns 404 on internal /api/tickets/event/:slug');
+
+    // Case B: Internal ticketing enabled (open & manually closed) -> BOOK YOUR PASS / TICKET SALES CLOSED only (no REGISTER NOW)
+    const enabledPub = await request({ method: 'GET', path: `/api/events/${enabledSlug}` });
+    assert(
+      enabledPub.status === 200 &&
+      enabledPub.json?.event?.ticketing?.enabled === true &&
+      enabledPub.json?.event?.primaryCta?.mode === 'TICKETING_OPEN' &&
+      enabledPub.json?.event?.primaryCta?.label === 'BOOK YOUR PASS',
+      'Open ticketing event resolves primaryCta exclusively to BOOK YOUR PASS'
+    );
+    await request({ method: 'PUT', path: `/api/admin/events/${enabledSlug}` }, {
+      ticketing: { ...enabledPub.json.event.ticketing, enabled: true, salesClosedManual: true }
+    }, adminHeaders);
+    const closedTktPub = await request({ method: 'GET', path: `/api/events/${enabledSlug}` });
+    assert(
+      closedTktPub.status === 200 &&
+      closedTktPub.json?.event?.primaryCta?.mode === 'TICKETING_CLOSED' &&
+      closedTktPub.json?.event?.primaryCta?.label === 'TICKET SALES CLOSED',
+      'Manually closed ticketing event resolves primaryCta exclusively to TICKET SALES CLOSED'
+    );
+    const closedEvtHtml = await request({ method: 'GET', path: `/event/${enabledSlug}` });
+    assert(
+      closedEvtHtml.status === 200 &&
+      closedEvtHtml.raw.includes('TICKET SALES CLOSED') &&
+      !closedEvtHtml.raw.includes('"mode":"INTERNAL_REG"') &&
+      !closedEvtHtml.raw.includes('"mode":"EXTERNAL_REG"'),
+      'Manually closed ticketing event HTML injects TICKET SALES CLOSED and never internal/external registration CTA'
+    );
+
+    // Case C: Internal ticketing disabled + internal registration open -> REGISTER NOW only
+    const disabledPub = await request({ method: 'GET', path: `/api/events/${disabledSlug}` });
+    assert(
+      disabledPub.status === 200 &&
+      disabledPub.json?.event?.ticketing?.enabled === false &&
+      disabledPub.json?.event?.primaryCta?.mode === 'INTERNAL_REG' &&
+      disabledPub.json?.event?.primaryCta?.href === `/register?event=${disabledSlug}`,
+      'Ticketing-disabled internal event resolves primaryCta exclusively to INTERNAL_REG'
+    );
+
+    // Case D: Neither registration nor ticketing enabled -> showButton === false (NONE)
+    const noneEvtRes = await request({ method: 'POST', path: '/api/admin/events' }, {
+      slug: noneCtaSlug,
+      name: 'No CTA Test Event',
+      title: 'Private Archive Event',
+      status: 'Registration Closed',
+      registrationProvider: 'disabled'
+    }, adminHeaders);
+    assert(noneEvtRes.status === 201, 'Created event with disabled registration provider');
+    const nonePub = await request({ method: 'GET', path: `/api/events/${noneCtaSlug}` });
+    assert(
+      nonePub.status === 200 &&
+      nonePub.json?.event?.ticketing?.enabled === false &&
+      nonePub.json?.event?.primaryCta?.mode === 'NONE' &&
+      nonePub.json?.event?.primaryCta?.showButton === false,
+      'Event with neither registration nor ticketing enabled returns primaryCta NONE / showButton=false'
+    );
+
+    // HTML guard: ensure index.html no longer hardcodes duplicate heroBookPassBtn + heroCtaPrimary buttons
+    assert(
+      !evtPageHtml.raw.includes('id="heroBookPassBtn"') && !evtPageHtml.raw.includes('id="heroCtaPrimary"'),
+      'Event/home HTML template uses single dynamic primary CTA instead of dual hardcoded buttons'
+    );
+
   } finally {
     // Cleanup test records
     try {
-      const slugs = [enabledSlug, disabledSlug, concurSlug];
+      const slugs = [enabledSlug, disabledSlug, concurSlug, `${testPrefix}-ext-cta`, `${testPrefix}-none-cta`];
       if (pool) {
         for (const s of slugs) {
           await pool.query(`DELETE FROM ticket_validation_logs WHERE event_slug = $1`, [s]).catch(() => {});

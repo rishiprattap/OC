@@ -656,8 +656,14 @@ router.post('/', async (req, res) => {
       ]
     );
 
-    if (b.ticketing && typeof b.ticketing === 'object' && b.ticketing.enabled) {
-      await ticketingDb.upsertEventTicketingConfig(slug, b.ticketing);
+    if (b.ticketing && typeof b.ticketing === 'object') {
+      if (registrationProvider === 'external') {
+        if (b.ticketing.enabled) {
+          await ticketingDb.upsertEventTicketingConfig(slug, { ...b.ticketing, enabled: false });
+        }
+      } else if (b.ticketing.enabled) {
+        await ticketingDb.upsertEventTicketingConfig(slug, b.ticketing);
+      }
     }
 
     const created = await getEventBySlug(slug);
@@ -825,8 +831,13 @@ router.put('/:slug', async (req, res) => {
       ]
     );
 
-    if (b.ticketing && typeof b.ticketing === 'object') {
-      const existingTicketing = await ticketingDb.getEventTicketingConfig(existing.slug).catch(() => null);
+    const existingTicketing = await ticketingDb.getEventTicketingConfig(existing.slug).catch(() => null);
+    if (registrationProvider === 'external') {
+      if ((existingTicketing && existingTicketing.enabled) || (b.ticketing && b.ticketing.enabled)) {
+        const baseCfg = (b.ticketing && typeof b.ticketing === 'object') ? b.ticketing : existingTicketing;
+        await ticketingDb.upsertEventTicketingConfig(existing.slug, { ...baseCfg, enabled: false });
+      }
+    } else if (b.ticketing && typeof b.ticketing === 'object') {
       if (b.ticketing.enabled || (existingTicketing && existingTicketing.enabled)) {
         await ticketingDb.upsertEventTicketingConfig(existing.slug, b.ticketing);
       }
@@ -913,11 +924,13 @@ router.post('/:slug/duplicate', async (req, res) => {
       ]
     );
 
-    // Duplicate ticketing config if present (without copying bookings)
+    // Duplicate ticketing config if present and not external (without copying bookings)
     try {
-      const srcTicketing = await ticketingDb.getEventTicketingConfig(src.slug);
-      if (srcTicketing && srcTicketing.enabled) {
-        await ticketingDb.upsertEventTicketingConfig(newSlug, srcTicketing);
+      if (src.registration_provider !== 'external') {
+        const srcTicketing = await ticketingDb.getEventTicketingConfig(src.slug);
+        if (srcTicketing && srcTicketing.enabled) {
+          await ticketingDb.upsertEventTicketingConfig(newSlug, srcTicketing);
+        }
       }
     } catch (_) {}
 
