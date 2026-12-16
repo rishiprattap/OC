@@ -103,13 +103,19 @@
           <div class="info-row"><span class="info-label">Date &amp; Time</span><span class="info-val" id="dtDateTime">—</span></div>
           <div class="info-row"><span class="info-label">Venue</span><span class="info-val" id="dtVenue">—</span></div>
 
-          <div style="text-align:center; margin-top:22px; padding-top:20px; border-top:1px dashed #2a231c;">
+          <div style="text-align:center; margin-top:22px; padding-top:20px; border-top:1px dashed #2a231c;" id="dtQrContainer">
             <div class="qr-box"><img id="dtQrImg" src="" alt="Ticket Entry QR Code"></div>
             <div style="font-family:monospace; font-size:12px; color:#8e8477; margin-top:10px;" id="dtQrCaption">—</div>
           </div>
 
           <div class="no-print" style="text-align:center; margin-top:18px; display:flex; gap:10px; justify-content:center; flex-wrap:wrap;">
-            <button type="button" class="cta" onclick="window.print()" style="min-height:46px;">🖨️ PRINT / SAVE PDF TICKET</button>
+            <a href="#" id="dtPreviewPdfBtn" target="_blank" rel="noopener" class="cta" style="min-height:46px;">👁️ PREVIEW PDF TICKET</a>
+            <a href="#" id="dtDownloadPdfBtn" class="cta cta-secondary" style="min-height:46px;">📄 DOWNLOAD PDF</a>
+            <button type="button" class="cta cta-secondary" onclick="window.print()" style="min-height:46px;">🖨️ PRINT</button>
+          </div>
+          <div id="dtPdfEmbedWrap" class="no-print" style="display:none; margin-top:18px; border-top:1px dashed #2a231c; padding-top:16px;">
+            <div style="font-size:11px; font-weight:800; letter-spacing:0.12em; color:#e4ad57; text-transform:uppercase; margin-bottom:10px; text-align:center;">INLINE PDF TICKET PREVIEW</div>
+            <iframe id="dtPdfEmbedFrame" src="" title="PDF Ticket Preview" style="width:100%; height:460px; border:1px solid #2a231c; border-radius:10px; background:#fff;"></iframe>
           </div>
         </div>
       </div>
@@ -140,10 +146,10 @@
           <div id="resubmitFormWrap" style="display:none; border-top:1px solid #2a231c; padding-top:16px;">
             <h4 style="color:#e4ad57; margin:0 0 10px;">Resubmit Payment Proof</h4>
             <div id="resubmitAlert" style="display:none; padding:10px 12px; border-radius:8px; margin-bottom:12px; font-size:13px;"></div>
-            <input type="text" class="form-input" id="resubmitUtr" placeholder="Enter new UPI Transaction ID / UTR">
+            <input type="text" class="form-input" id="resubmitUtr" placeholder="Enter UPI Transaction ID / UTR (optional)">
             <div class="dropzone" id="resubmitDropzone">
-              <div style="font-size:13px; font-weight:700; color:#f7eee1;" id="resubmitFileLabel">Tap to select payment screenshot (JPG, PNG, WebP)</div>
-              <input type="file" id="resubmitFileInput" accept="image/jpeg,image/png,image/webp,image/jpg" style="display:none;">
+              <div style="font-size:13px; font-weight:700; color:#f7eee1;" id="resubmitFileLabel">Tap to select payment screenshot (JPG, PNG, WebP, or PDF)</div>
+              <input type="file" id="resubmitFileInput" accept="image/jpeg,image/png,image/webp,image/jpg,application/pdf" style="display:none;">
             </div>
             <button type="button" class="cta" id="btnResubmitProof" style="width:100%; min-height:48px;">RESUBMIT PAYMENT PROOF →</button>
           </div>
@@ -152,6 +158,6 @@
     </div>
   </main>
 
-  <script src="/js/booking-status.js"></script>
+  <script src="/js/booking-status.js?v=20261217u"></script>
 </body>
 </html>

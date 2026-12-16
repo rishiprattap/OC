@@ -196,8 +196,6 @@
       <div class="step-pill" id="pill3"><span class="num">3</span> Performers</div>
       <span class="step-sep">›</span>
       <div class="step-pill" id="pill4"><span class="num">4</span> Payment</div>
-      <span class="step-sep">›</span>
-      <div class="step-pill" id="pill5"><span class="num">5</span> Confirmed</div>
     </div>
 
     <div class="page-head" style="margin-bottom:24px;">
@@ -257,7 +255,15 @@
       <div class="form-field">
         <label class="form-label" for="custEmail">Email Address <span style="color:#e4ad57;">*</span></label>
         <input type="email" class="form-input" id="custEmail" placeholder="you@example.com" required autocomplete="email">
-        <small style="color:#8e8477; font-size:11.5px; display:block; margin-top:5px;">Your digital ticket and QR code will be sent to this email.</small>
+        <small style="color:#8e8477; font-size:11.5px; display:block; margin-top:5px;">Your digital ticket and PDF pass will be sent to this email.</small>
+      </div>
+      <div class="form-field">
+        <label class="form-label" for="custCity">City <span style="color:#e4ad57;">*</span></label>
+        <input type="text" class="form-input" id="custCity" placeholder="e.g. New Delhi" required autocomplete="address-level2">
+      </div>
+      <div class="form-field">
+        <label class="form-label" for="custInstagram">Instagram Username <span style="color:#8e8477; font-weight:500;">(Optional)</span></label>
+        <input type="text" class="form-input" id="custInstagram" placeholder="@yourusername">
       </div>
 
       <div class="nav-btns-row">
@@ -318,7 +324,7 @@
 
       <div class="nav-btns-row">
         <button type="button" class="cta cta-secondary btn-touch btn-back" id="btnStep3Back">← BACK</button>
-        <button type="button" class="cta btn-touch" id="btnStep3Next">PROCEED TO PAYMENT →</button>
+        <button type="button" class="cta btn-touch" id="btnStep3Next">CONTINUE TO PAYMENT →</button>
       </div>
     </section>
 
@@ -416,6 +422,6 @@
     </section>
   </main>
 
-  <script src="/js/book.js?v=20261216d"></script>
+  <script src="/js/book.js?v=20261217u"></script>
 </body>
 </html>

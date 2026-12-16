@@ -153,8 +153,47 @@ app.use('/api/admin', adminRouter);
 app.use('/api/admin/events', adminEventsRouter);
 app.use('/api/admin/tickets', adminTicketsRouter);
 app.use('/api/tickets/bookings', ticketBookingLimiter);
+app.post('/api/tickets/registrations', ticketBookingLimiter);
 app.use('/api/tickets/verify', ticketVerifyLimiter);
 app.use('/api/tickets', ticketsRouter);
+
+// Scheduled Cron Endpoint: 30-Minute Unpaid Registration Expiration & Single Reminder
+app.all('/api/cron/process-expired-payments', async (req, res) => {
+  try {
+    const cronSecret = (process.env.CRON_SECRET || '').trim();
+    const authHeader = String(req.headers.authorization || '').trim();
+    const cronHeader = String(req.headers['x-cron-secret'] || '').trim();
+    const adminSecretHdr = String(req.headers['x-admin-secret'] || '').trim();
+    const adminPwdHdr = String(req.headers['x-admin-password'] || '').trim();
+    const isAdminAuth =
+      (req.session && req.session.adminAuthenticated) ||
+      (config.ADMIN_SECRET && adminSecretHdr === String(config.ADMIN_SECRET).trim()) ||
+      (config.ADMIN_PASSWORD && (adminSecretHdr === String(config.ADMIN_PASSWORD).trim() || adminPwdHdr === String(config.ADMIN_PASSWORD).trim()));
+    const isCronAuth = Boolean(cronSecret) && (
+      authHeader === `Bearer ${cronSecret}` ||
+      cronHeader === cronSecret
+    );
+
+    if (!isCronAuth && !isAdminAuth) {
+      return res.status(401).json({ success: false, error: 'Unauthorized cron trigger.' });
+    }
+
+    const { runExpiredPaymentSweep } = require('./services/ticketingScheduler');
+    const result = await runExpiredPaymentSweep({
+      force: true,
+      nowOverride: isAdminAuth ? (req.body?.nowOverride || req.query?.nowOverride || null) : null
+    });
+
+    return res.json({
+      success: true,
+      expiredCount: result.expiredCount || 0,
+      remindersDispatched: result.remindersDispatched || 0
+    });
+  } catch (err) {
+    console.error('[Cron] Expiration sweep error:', err);
+    return res.status(500).json({ success: false, error: 'Cron expiration sweep failed.' });
+  }
+});
 app.use('/api/events', eventsRouter);
 app.use('/api/email', emailRouter);
 app.use('/api/gallery', galleryRouter);
@@ -268,8 +307,9 @@ app.get('/scanner', (req, res) => sendNoCacheFile(path.join(publicDir, 'scanner.
 app.get(['/account', '/login', '/signup', '/reset-password'], (req, res) => sendNoCacheFile(path.join(publicDir, 'account.html'), res));
 app.get('/admin', (req, res) => sendNoCacheFile(path.join(publicDir, 'admin.html'), res));
 app.get('/book', (req, res) => sendHydratedHtml(path.join(publicDir, 'book.html'), req, res));
+app.get('/payment/:token', (req, res) => sendNoCacheFile(path.join(publicDir, 'payment.html'), res));
 app.get('/booking-status/:token', (req, res) => sendNoCacheFile(path.join(publicDir, 'booking-status.html'), res));
-app.get(['/ticket/verify/:token', '/verify-ticket'], (req, res) => sendNoCacheFile(path.join(publicDir, 'ticket.html'), res));
+app.get(['/verify/:token', '/ticket/verify/:token', '/verify-ticket'], (req, res) => sendNoCacheFile(path.join(publicDir, 'ticket.html'), res));
 
 // ─── Scalable Event-Specific URLs (Requirement 4) ─────────────────────────────
 app.get('/event/:slug', (req, res) => sendHydratedHtml(path.join(publicDir, 'index.html'), req, res, req.params.slug));
@@ -296,6 +336,11 @@ app.use((err, req, res, next) => {
 
 // ─── Start ────────────────────────────────────────────────────────────────────
 if (!isVercel && require.main === module) {
+  const { runExpiredPaymentSweep } = require('./services/ticketingScheduler');
+  setInterval(() => {
+    runExpiredPaymentSweep({ force: true }).catch(err => console.warn('[Scheduler] Ticketing sweep error:', err.message));
+  }, 60 * 1000).unref();
+
   app.listen(config.PORT, () => {
     console.log('═══════════════════════════════════════════════════════');
     console.log(`  ✦ OFFSTAGE CREATORS PLATFORM ✦`);

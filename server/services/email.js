@@ -1161,43 +1161,58 @@ async function sendTicketPaymentApprovedEmail({ booking, ticket, event = {} }) {
 }
 
 /**
- * 3. Digital Ticket Issued Email (with QR code attachment & couple pass admit details)
+ * 3. Digital Ticket Issued Email (with QR code + downloadable PDF attachment)
  */
-async function sendDigitalTicketIssuedEmail({ booking, ticket, event = {}, qrBuffer = null }) {
+async function sendDigitalTicketIssuedEmail({ booking, ticket, tickets = null, event = {}, qrBuffer = null, pdfBuffer = null }) {
   const appUrl = config.APP_URL;
   const ev = formatBookingEventMeta(event);
+  const ticketList = Array.isArray(tickets) && tickets.length > 0 ? tickets : (ticket ? [ticket] : []);
+  const primaryTicket = ticketList[0] || ticket || {};
   const statusUrl = `${appUrl}/booking-status/${encodeURIComponent(booking.status_token)}`;
-  const verifyUrl = `${appUrl}/ticket/verify/${encodeURIComponent(ticket.validation_token)}`;
-  const isCouple = ticket.ticket_type_key === 'couple' || Number(ticket.admits_count) >= 2;
-  const totalAdmits = Number(ticket.quantity || 1) * Number(ticket.admits_count || (isCouple ? 2 : 1));
+  const pdfUrl = `${appUrl}/api/tickets/bookings/status/${encodeURIComponent(booking.status_token)}/pdf`;
+  const verifyUrl = `${appUrl}/verify/${encodeURIComponent(primaryTicket.validation_token)}`;
+  const isCouple = primaryTicket.ticket_type_key === 'couple' || Number(primaryTicket.admits_count) >= 2;
+  const totalAdmits = Number(booking.quantity || ticketList.length || 1) * Number(primaryTicket.admits_count || (isCouple ? 2 : 1));
+  const serialsJoined = ticketList.map(t => t.ticket_id).join(', ');
 
-  const subject = `Your Official Digital Ticket — ${ticket.ticket_id} | ${ev.title}`;
-  const preheader = `Here is your official digital pass (${ticket.ticket_id}) for ${ev.title}.`;
+  const subject = ticketList.length > 1
+    ? `Your Official Digital Tickets (${serialsJoined}) | ${ev.title}`
+    : `Your Official Digital Ticket — ${primaryTicket.ticket_id} | ${ev.title}`;
+  const preheader = `Official entry pass (${serialsJoined}) for ${ev.title}. Attached as printable PDF & QR.`;
+
+  const ticketRowsHtml = ticketList.map((t, idx) => {
+    const tVerifyUrl = `${appUrl}/verify/${encodeURIComponent(t.validation_token)}`;
+    return `
+      <tr style="border-bottom: 1px solid #1e1a16;">
+        <td style="color:#8e8477; font-size:12.5px;">${ticketList.length > 1 ? `Ticket #${idx + 1}` : 'Ticket Number'}</td>
+        <td align="right" style="color:#e4ad57; font-family:monospace; font-weight:800; font-size:14px;">
+          ${escapeHtml(t.ticket_id)} · <a href="${tVerifyUrl}" style="color:#88f0a4; font-size:11.5px;">Verify ↗</a>
+        </td>
+      </tr>
+    `;
+  }).join('');
 
   const bodyContent = `
     <div class="status-badge badge-approved">🎟️ Official Digital Ticket Issued</div>
     <h2 style="margin:0 0 12px; font-size:24px; font-weight:700; color:#f7eee1;">${escapeHtml(ev.title)}</h2>
     <p>Hi <strong>${escapeHtml(booking.customer_name)}</strong>,</p>
-    <p>Your digital pass is ready! Present the attached QR code (or open your ticket link below) at the venue check-in desk.</p>
+    <p>Your payment is approved and your official digital pass is ready! Present your attached <strong>PDF ticket</strong> or QR code at the venue check-in desk.</p>
 
     <div style="background:#0a0908; border:2px solid #e4ad57; border-radius:12px; padding:22px; margin:20px 0;">
       <div style="font-size:11px; font-weight:800; letter-spacing:0.18em; color:#e4ad57; text-transform:uppercase; margin-bottom:6px;">OFFSTAGE CREATORS · OFFICIAL PASS</div>
-      <div style="font-size:20px; font-weight:800; color:#f7eee1; margin-bottom:4px;">${escapeHtml(ticket.ticket_type_name)} × ${Number(ticket.quantity || 1)}</div>
+      <div style="font-size:20px; font-weight:800; color:#f7eee1; margin-bottom:4px;">${escapeHtml(primaryTicket.ticket_type_name)} × ${Number(booking.quantity || 1)}</div>
       <div style="display:inline-block; background:rgba(110,219,140,0.14); border:1px solid rgba(110,219,140,0.4); color:#88f0a4; padding:4px 10px; border-radius:100px; font-size:11px; font-weight:800; letter-spacing:0.06em; margin-bottom:14px;">
         ${isCouple ? `ADMITS 2 ATTENDEES PER PASS · TOTAL ADMITS: ${totalAdmits}` : `ADMITS ${totalAdmits} ATTENDEE${totalAdmits > 1 ? 'S' : ''}`}
       </div>
 
       <table width="100%" cellpadding="7" cellspacing="0" style="border-top:1px solid #2a231c;">
         <tr style="border-bottom: 1px solid #1e1a16;">
-          <td style="color:#8e8477; font-size:12.5px;">Ticket Holder</td>
+          <td style="color:#8e8477; font-size:12.5px;">Participant</td>
           <td align="right" style="color:#f7eee1; font-weight:700; font-size:13px;">${escapeHtml(booking.customer_name)}${booking.second_attendee_name ? ` &amp; ${escapeHtml(booking.second_attendee_name)}` : ''}</td>
         </tr>
+        ${ticketRowsHtml}
         <tr style="border-bottom: 1px solid #1e1a16;">
-          <td style="color:#8e8477; font-size:12.5px;">Ticket ID</td>
-          <td align="right" style="color:#e4ad57; font-family:monospace; font-weight:800; font-size:14px;">${escapeHtml(ticket.ticket_id)}</td>
-        </tr>
-        <tr style="border-bottom: 1px solid #1e1a16;">
-          <td style="color:#8e8477; font-size:12.5px;">Booking ID</td>
+          <td style="color:#8e8477; font-size:12.5px;">Registration ID</td>
           <td align="right" style="color:#d5cbbd; font-family:monospace; font-size:12.5px;">${escapeHtml(booking.booking_id)}</td>
         </tr>
         <tr style="border-bottom: 1px solid #1e1a16;">
@@ -1211,22 +1226,32 @@ async function sendDigitalTicketIssuedEmail({ booking, ticket, event = {}, qrBuf
       </table>
     </div>
 
-    <div style="text-align:center; margin:24px 0 16px;">
+    <div style="text-align:center; margin:24px 0 12px;">
       <a href="${statusUrl}" class="cta-btn">OPEN DIGITAL PASS &amp; QR →</a>
     </div>
     <p style="text-align:center; font-size:12px; color:#8e8477;">
-      Direct Ticket Verification Link: <a href="${verifyUrl}" style="color:#e4ad57;">Verify Ticket</a>
+      <a href="${pdfUrl}" style="color:#e4ad57; font-weight:700;">Download Printable PDF Ticket ↓</a> · <a href="${verifyUrl}" style="color:#e4ad57;">Verify Ticket ↗</a>
     </p>
   `;
 
   const html = emailWrapper({ title: subject, preheader, bodyContent });
-  const text = `Hi ${booking.customer_name},\n\nYour official digital ticket for ${ev.title} is issued!\nTicket ID: ${ticket.ticket_id}\nBooking ID: ${booking.booking_id}\nPass: ${ticket.ticket_type_name} x ${ticket.quantity} (${isCouple ? 'Admits 2 Attendees per pass' : `Admits ${totalAdmits}`})\nDate: ${ev.date} ${ev.time}\nVenue: ${ev.venue}\n\nOpen Digital Pass: ${statusUrl}\nVerify Ticket: ${verifyUrl}`;
+  const text = `Hi ${booking.customer_name},\n\nYour official digital ticket for ${ev.title} is issued!\nTicket Number(s): ${serialsJoined}\nRegistration ID: ${booking.booking_id}\nCategory: ${primaryTicket.ticket_type_name} x ${booking.quantity} (${isCouple ? 'Admits 2 Attendees per pass' : `Admits ${totalAdmits}`})\nDate: ${ev.date} ${ev.time}\nVenue: ${ev.venue}\n\nOpen Digital Pass: ${statusUrl}\nDownload PDF Ticket: ${pdfUrl}\nVerify Ticket: ${verifyUrl}`;
 
-  const attachments = qrBuffer ? [{
-    filename: `ticket-qr-${ticket.ticket_id}.png`,
-    content: qrBuffer,
-    contentType: 'image/png'
-  }] : [];
+  const attachments = [];
+  if (pdfBuffer) {
+    attachments.push({
+      filename: `Offstage-Ticket-${booking.booking_id}.pdf`,
+      content: pdfBuffer,
+      contentType: 'application/pdf'
+    });
+  }
+  if (qrBuffer) {
+    attachments.push({
+      filename: `ticket-qr-${primaryTicket.ticket_id}.png`,
+      content: qrBuffer,
+      contentType: 'image/png'
+    });
+  }
 
   return sendEmail({
     to: booking.customer_email,
@@ -1246,15 +1271,16 @@ async function sendDigitalTicketIssuedEmail({ booking, ticket, event = {}, qrBuf
 async function sendTicketPaymentRejectedEmail({ booking, event = {}, reason = '', allowResubmit = false }) {
   const appUrl = config.APP_URL;
   const ev = formatBookingEventMeta(event);
+  const paymentUrl = `${appUrl}/payment/${encodeURIComponent(booking.status_token)}`;
   const statusUrl = `${appUrl}/booking-status/${encodeURIComponent(booking.status_token)}`;
   const subject = `Payment Update Required — ${booking.booking_id} | Offstage Creators`;
-  const preheader = `Action required regarding your ticket booking ${booking.booking_id} for ${ev.title}.`;
+  const preheader = `Action required regarding your registration ${booking.booking_id} for ${ev.title}.`;
 
   const bodyContent = `
     <div class="status-badge badge-rejected">Payment Not Verified</div>
     <h2 style="margin:0 0 12px; font-size:22px; font-weight:700; color:#f7eee1;">Payment Verification Update</h2>
     <p>Hi <strong>${escapeHtml(booking.customer_name)}</strong>,</p>
-    <p>We could not verify the payment proof submitted for your booking <strong>${escapeHtml(booking.booking_id)}</strong> (${escapeHtml(ev.title)}).</p>
+    <p>We could not verify the payment proof submitted for your registration <strong>${escapeHtml(booking.booking_id)}</strong> (${escapeHtml(ev.title)}).</p>
 
     ${reason ? `
     <div style="background:#0e0c0a; border:1px solid #2a231c; border-radius:8px; padding:16px 20px; margin:18px 0; font-size:13px;">
@@ -1264,18 +1290,21 @@ async function sendTicketPaymentRejectedEmail({ booking, event = {}, reason = ''
 
     ${allowResubmit ? `
     <p style="color:#cfc5b6; font-size:13px; line-height:1.6;">
-      The organizer has enabled <strong>payment proof resubmission</strong> for your booking. Click below to upload a clear screenshot and valid UTR:
+      Please upload a corrected payment screenshot or receipt to complete verification:
     </p>
     <div style="text-align:center; margin:20px 0 16px;">
-      <a href="${statusUrl}" class="cta-btn">RESUBMIT PAYMENT PROOF →</a>
-    </div>` : `
+      <a href="${paymentUrl}" class="cta-btn">UPLOAD CORRECTED SCREENSHOT →</a>
+    </div>
+    <p style="text-align:center; font-size:12px; color:#8e8477;">
+      Or view status anytime: <a href="${statusUrl}" style="color:#e4ad57;">${statusUrl}</a>
+    </p>` : `
     <p class="muted">
-      If you believe this was an error, please reply or reach us at <a href="mailto:support@offstagecreators.in">support@offstagecreators.in</a> with your booking ID <strong>${escapeHtml(booking.booking_id)}</strong>.
+      If you believe this was an error, please reply or reach us at <a href="mailto:support@offstagecreators.in">support@offstagecreators.in</a> with your Registration ID <strong>${escapeHtml(booking.booking_id)}</strong>.
     </p>`}
   `;
 
   const html = emailWrapper({ title: subject, preheader, bodyContent });
-  const text = `Hi ${booking.customer_name},\n\nWe could not verify the payment proof for booking ${booking.booking_id} (${ev.title}).\n${reason ? `Reason: ${reason}\n` : ''}${allowResubmit ? `\nYou can resubmit payment proof here: ${statusUrl}` : ''}`;
+  const text = `Hi ${booking.customer_name},\n\nWe could not verify the payment proof for registration ${booking.booking_id} (${ev.title}).\n${reason ? `Reason: ${reason}\n` : ''}${allowResubmit ? `\nUpload a corrected payment screenshot here: ${paymentUrl}` : ''}`;
 
   return sendEmail({
     to: booking.customer_email,
@@ -1302,15 +1331,15 @@ async function sendTicketProofResubmittedEmail({ booking, event = {} }) {
     <div class="status-badge badge-pending">Updated Proof Under Review</div>
     <h2 style="margin:0 0 12px; font-size:22px; font-weight:700; color:#f7eee1;">Payment Proof Resubmitted ✓</h2>
     <p>Hi <strong>${escapeHtml(booking.customer_name)}</strong>,</p>
-    <p>We have received your updated payment proof for <strong>${escapeHtml(ev.title)}</strong> (Booking ID: <strong style="color:#e4ad57;">${escapeHtml(booking.booking_id)}</strong>, UTR: <strong style="font-family:monospace;">${escapeHtml(booking.utr_number || '')}</strong>).</p>
-    <p style="color:#cfc5b6; font-size:13px;">Our team will review it shortly and issue your digital ticket upon approval.</p>
+    <p>We have received your updated payment proof for <strong>${escapeHtml(ev.title)}</strong> (Registration ID: <strong style="color:#e4ad57;">${escapeHtml(booking.booking_id)}</strong>${booking.utr_number ? `, UTR: <strong style="font-family:monospace;">${escapeHtml(booking.utr_number)}</strong>` : ''}).</p>
+    <p style="color:#cfc5b6; font-size:13px;">Our team will review it shortly and email your digital ticket upon approval.</p>
     <div style="text-align:center; margin:24px 0 16px;">
       <a href="${statusUrl}" class="cta-btn">TRACK BOOKING STATUS →</a>
     </div>
   `;
 
   const html = emailWrapper({ title: subject, preheader, bodyContent });
-  const text = `Hi ${booking.customer_name},\n\nYour updated payment proof for booking ${booking.booking_id} (UTR: ${booking.utr_number}) has been received and is under verification.\nTrack status: ${statusUrl}`;
+  const text = `Hi ${booking.customer_name},\n\nYour updated payment proof for registration ${booking.booking_id} has been received and is under verification.\nTrack status: ${statusUrl}`;
 
   return sendEmail({
     to: booking.customer_email,
@@ -1319,6 +1348,60 @@ async function sendTicketProofResubmittedEmail({ booking, event = {} }) {
     text,
     emailCategory: 'REGISTRATION',
     emailType: 'TICKET_PROOF_RESUBMITTED',
+    registrationId: booking.booking_id
+  });
+}
+
+/**
+ * 6. 30-Minute Expired Payment Reminder Email (sent once automatically)
+ */
+async function sendTicketPaymentExpiredReminderEmail({ booking, event = {} }) {
+  const appUrl = config.APP_URL;
+  const ev = formatBookingEventMeta(event);
+  const paymentUrl = `${appUrl}/payment/${encodeURIComponent(booking.status_token)}`;
+  const subject = `Action Required: Complete Payment for ${ev.title} (${booking.booking_id})`;
+  const preheader = `Your 30-minute payment window for ${ev.title} has elapsed without a payment screenshot.`;
+
+  const bodyContent = `
+    <div class="status-badge badge-rejected">Payment Window Expired</div>
+    <h2 style="margin:0 0 12px; font-size:22px; font-weight:700; color:#f7eee1;">Complete Your Registration Payment</h2>
+    <p>Hi <strong>${escapeHtml(booking.customer_name)}</strong>,</p>
+    <p>We noticed your 30-minute payment window for <strong>${escapeHtml(ev.title)}</strong> elapsed before a payment screenshot was uploaded.</p>
+
+    <table width="100%" cellpadding="8" cellspacing="0" style="margin: 16px 0; border: 1px solid #2a231c; border-radius: 8px; background: #0e0c0a;">
+      <tr style="border-bottom: 1px solid #1e1a16;">
+        <td style="color:#8e8477; font-size:13px;">Registration ID</td>
+        <td align="right" style="color:#e4ad57; font-family:monospace; font-weight:800;">${escapeHtml(booking.booking_id)}</td>
+      </tr>
+      <tr style="border-bottom: 1px solid #1e1a16;">
+        <td style="color:#8e8477; font-size:13px;">Pass Category</td>
+        <td align="right" style="color:#f7eee1; font-weight:600;">${escapeHtml(booking.ticket_type_name)} × ${Number(booking.quantity || 1)}</td>
+      </tr>
+      <tr>
+        <td style="color:#8e8477; font-size:13px;">Payable Amount</td>
+        <td align="right" style="color:#e4ad57; font-weight:700;">₹${Number(booking.total_amount || 0).toLocaleString('en-IN')}</td>
+      </tr>
+    </table>
+
+    <p style="color:#cfc5b6; font-size:13px; line-height:1.6;">
+      Your details have been saved under status <strong>PAYMENT_EXPIRED</strong>. If you still wish to attend or have already paid via UPI, please contact <a href="mailto:support@offstagecreators.in" style="color:#e4ad57;">support@offstagecreators.in</a> with your Registration ID to reopen your payment link, or register again on the event page.
+    </p>
+
+    <div style="text-align:center; margin:24px 0 16px;">
+      <a href="${paymentUrl}" class="cta-btn">VIEW REGISTRATION &amp; PAYMENT STATUS →</a>
+    </div>
+  `;
+
+  const html = emailWrapper({ title: subject, preheader, bodyContent });
+  const text = `Hi ${booking.customer_name},\n\nYour 30-minute payment window for ${ev.title} (Registration ID: ${booking.booking_id}, Amount: ₹${booking.total_amount}) has expired because no payment screenshot was uploaded.\nView status or contact support@offstagecreators.in to reopen: ${paymentUrl}`;
+
+  return sendEmail({
+    to: booking.customer_email,
+    subject,
+    html,
+    text,
+    emailCategory: 'EVENTS',
+    emailType: 'TICKET_PAYMENT_EXPIRED_REMINDER',
     registrationId: booking.booking_id
   });
 }
@@ -1340,6 +1423,7 @@ module.exports = {
   sendDigitalTicketIssuedEmail,
   sendTicketPaymentRejectedEmail,
   sendTicketProofResubmittedEmail,
+  sendTicketPaymentExpiredReminderEmail,
   checkDomainStatus,
   isEmailUnsubscribed,
   emailWrapper,

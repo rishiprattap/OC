@@ -1,0 +1,220 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Complete Payment | Offstage Creators</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=Cormorant+Garamond:ital,wght@0,600;0,700;1,600;1,700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="/css/style.css?v=20261217u">
+  <link rel="stylesheet" href="/css/forms.css?v=20261217u">
+  <link rel="icon" href="/assets/logo.png" type="image/png">
+  <style>
+    .pay-wrap { width: min(740px, calc(100% - 28px)); margin: 28px auto 80px; }
+    .pay-card {
+      background: #141210; border: 1px solid #2a231c; border-radius: 16px;
+      padding: 24px 20px; box-shadow: 0 20px 50px rgba(0,0,0,0.65); margin-bottom: 20px;
+    }
+    .timer-banner {
+      display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;
+      background: rgba(228,173,87,0.1); border: 1px solid rgba(228,173,87,0.4);
+      border-radius: 12px; padding: 14px 18px; margin-bottom: 20px;
+    }
+    .timer-clock {
+      font-family: monospace; font-size: 22px; font-weight: 900; color: #e4ad57;
+      background: #0d0c0a; padding: 6px 12px; border-radius: 8px; border: 1px solid #2a231c;
+    }
+    .reg-summary-grid {
+      display: grid; grid-template-columns: repeat(2, 1fr); gap: 12px;
+      background: #0d0c0a; border: 1px solid #2a231c; border-radius: 12px; padding: 16px; margin-bottom: 20px;
+    }
+    @media (max-width: 600px) { .reg-summary-grid { grid-template-columns: 1fr; } }
+    .reg-kv { display: flex; flex-direction: column; gap: 3px; }
+    .reg-k { font-size: 10.5px; font-weight: 800; letter-spacing: 0.1em; text-transform: uppercase; color: #8e8477; }
+    .reg-v { font-size: 14.5px; font-weight: 700; color: #f7eee1; }
+    .payment-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 20px; align-items: start; }
+    @media (max-width: 720px) { .payment-grid { grid-template-columns: 1fr; } }
+    .qr-panel { background: #0d0c0a; border: 1px solid #2a231c; border-radius: 14px; padding: 18px; text-align: center; }
+    .qr-white-frame { display: inline-block; background: #fff; padding: 12px; border-radius: 12px; box-shadow: 0 8px 28px rgba(0,0,0,0.65); margin: 10px 0; }
+    .qr-white-frame img { width: 205px; max-width: 100%; height: auto; display: block; border-radius: 6px; }
+    .upi-copy-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; background: #141210; border: 1px solid #2a231c; border-radius: 8px; padding: 10px 12px; margin: 10px 0; }
+    .form-input { width: 100%; box-sizing: border-box; background: #0d0c0a; border: 1px solid #2e261f; color: #f7eee1; padding: 13px 14px; border-radius: 10px; font-size: 15px; min-height: 48px; outline: none; }
+    .form-input:focus { border-color: #e4ad57; }
+    .form-label { display: block; font-size: 11.5px; font-weight: 800; letter-spacing: 0.08em; text-transform: uppercase; color: #d5cbbd; margin-bottom: 7px; }
+    .dropzone { border: 2px dashed #3a3227; border-radius: 12px; padding: 22px 16px; text-align: center; cursor: pointer; background: rgba(16,14,12,0.7); transition: all 0.2s ease; }
+    .dropzone:hover, .dropzone.dragover { border-color: #e4ad57; background: rgba(228,173,87,0.06); }
+    .preview-box { display: none; position: relative; margin-top: 12px; border: 1px solid #2a231c; border-radius: 10px; overflow: hidden; background: #000; padding: 8px; }
+    .preview-box img { width: 100%; max-height: 220px; object-fit: contain; display: block; }
+    .preview-remove { position: absolute; top: 8px; right: 8px; background: rgba(0,0,0,0.85); color: #ff8a70; border: 1px solid #e26947; border-radius: 6px; padding: 5px 10px; font-size: 11px; font-weight: 700; cursor: pointer; }
+    .progress-wrap { display: none; margin-top: 14px; }
+    .progress-track { height: 8px; width: 100%; background: #0d0c0a; border-radius: 99px; overflow: hidden; border: 1px solid #2a231c; }
+    .progress-fill { height: 100%; width: 0%; background: linear-gradient(90deg, #e4ad57, #e26947); transition: width 0.15s ease; }
+    .alert-box { display: none; padding: 14px 16px; border-radius: 10px; font-size: 13.5px; margin-bottom: 16px; line-height: 1.5; }
+    .alert-box.show { display: block; }
+    .alert-error { background: rgba(226,105,71,0.14); border: 1px solid rgba(226,105,71,0.45); color: #ff9c84; }
+    .alert-success { background: rgba(110,219,140,0.12); border: 1px solid rgba(110,219,140,0.4); color: #88f0a4; }
+  </style>
+</head>
+<body>
+  <div class="grain-layer"></div>
+
+  <header class="nav-header">
+    <div class="nav-container">
+      <a class="logo-lockup" href="/">
+        <img src="/assets/logo.png" alt="Offstage Creators Logo">
+        <span>OFFSTAGE<br><b>CREATORS</b></span>
+      </a>
+      <nav class="nav-links">
+        <a href="/">Home</a>
+        <a href="/events">Events</a>
+        <a href="/account">Account</a>
+      </nav>
+    </div>
+  </header>
+
+  <main class="pay-wrap">
+    <a class="back-link" id="backToEventsLink" href="/events">← Browse Events</a>
+
+    <div id="payLoading" class="pay-card" style="text-align:center; padding:50px 20px; color:#8e8477;">
+      Loading registration &amp; payment details…
+    </div>
+
+    <div id="payErrorPage" class="pay-card" style="display:none; text-align:center; padding:45px 20px;">
+      <h1 style="font-family:'Cormorant Garamond',Georgia,serif; font-size:34px; margin-bottom:8px;">Registration Not Found</h1>
+      <p id="payErrorPageMsg" style="color:#a89f92; margin-bottom:20px;"></p>
+      <a href="/events" class="cta">EXPLORE EVENTS →</a>
+    </div>
+
+    <div id="payContent" style="display:none;">
+      <div style="margin-bottom:20px;">
+        <span class="badge badge-gold" id="payStatusBadge">AWAITING PAYMENT</span>
+        <h1 style="font-family:'Cormorant Garamond',Georgia,serif; font-size:clamp(30px,5vw,44px); margin:8px 0 4px;" id="payHeading">Complete Your Payment</h1>
+        <p style="color:#a89f92; font-size:14px; margin:0;" id="paySubheading">Scan the UPI QR or transfer using the details below and upload your screenshot.</p>
+      </div>
+
+      <div class="alert-box alert-error" id="payAlertError" role="alert"></div>
+      <div class="alert-box alert-success" id="payAlertSuccess" role="status"></div>
+
+      <!-- Live 30-Minute Payment Countdown -->
+      <div class="timer-banner" id="payTimerBanner" style="display:none;">
+        <div>
+          <div style="font-size:11px; font-weight:800; letter-spacing:0.12em; text-transform:uppercase; color:#e4ad57;">30-MINUTE PAYMENT WINDOW</div>
+          <div style="font-size:13px; color:#d5cbbd;" id="payTimerSub">Complete payment and upload your screenshot before time expires.</div>
+        </div>
+        <div class="timer-clock" id="payCountdownClock">30:00</div>
+      </div>
+
+      <!-- Registration Summary Card -->
+      <div class="pay-card">
+        <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:14px; flex-wrap:wrap; gap:8px;">
+          <strong style="font-size:15px; color:#f7eee1;">Registration Summary</strong>
+          <span style="font-family:monospace; color:#e4ad57; font-weight:900; font-size:15px;" id="payRegIdTop">—</span>
+        </div>
+        <div class="reg-summary-grid">
+          <div class="reg-kv"><span class="reg-k">Event</span><span class="reg-v" id="payEventName">—</span></div>
+          <div class="reg-kv"><span class="reg-k">Participant Name</span><span class="reg-v" id="payParticipantName">—</span></div>
+          <div class="reg-kv"><span class="reg-k">Registration ID</span><span class="reg-v" style="font-family:monospace; color:#e4ad57;" id="payRegId">—</span></div>
+          <div class="reg-kv"><span class="reg-k">Ticket Category &amp; Qty</span><span class="reg-v" id="payCategoryQty">—</span></div>
+          <div class="reg-kv"><span class="reg-k">Total Amount Payable</span><span class="reg-v" style="color:#e4ad57; font-size:20px;" id="payTotalAmount">₹0</span></div>
+          <div class="reg-kv"><span class="reg-k">Payment Status</span><span class="reg-v" id="payStatusText">—</span></div>
+        </div>
+
+        <!-- Rejected Notice -->
+        <div id="payRejectedBox" style="display:none; background:rgba(226,105,71,0.12); border:1px solid rgba(226,105,71,0.45); border-radius:12px; padding:16px; margin-bottom:16px;">
+          <strong style="color:#ff9c84;">Payment Verification Rejected</strong>
+          <p id="payRejectedReason" style="color:#dfd4c4; font-size:13.5px; margin:6px 0 0;"></p>
+        </div>
+
+        <!-- Under Review Confirmation Card -->
+        <div id="payUnderReviewBox" style="display:none; text-align:center; padding:20px 10px;">
+          <div style="font-size:40px; margin-bottom:10px;">⏳</div>
+          <h2 style="font-family:'Cormorant Garamond',Georgia,serif; font-size:30px; color:#f7eee1; margin-bottom:10px;">Payment Submitted</h2>
+          <p style="color:#d5cbbd; font-size:14.5px; max-width:520px; margin:0 auto 22px; line-height:1.6;">
+            Your payment screenshot has been submitted successfully. Your payment is currently under review. Your ticket will be emailed once the payment is approved.
+          </p>
+          <a href="#" id="payTrackStatusBtn" class="cta">VIEW BOOKING STATUS →</a>
+        </div>
+
+        <!-- Approved View -->
+        <div id="payApprovedBox" style="display:none; text-align:center; padding:20px 10px;">
+          <div style="font-size:40px; margin-bottom:10px;">🎟️</div>
+          <h2 style="font-family:'Cormorant Garamond',Georgia,serif; font-size:30px; color:#88f0a4; margin-bottom:10px;">Payment Approved!</h2>
+          <p style="color:#d5cbbd; font-size:14.5px; max-width:520px; margin:0 auto 22px; line-height:1.6;">
+            Your official digital ticket and QR pass are ready.
+          </p>
+          <div style="display:flex; gap:10px; justify-content:center; flex-wrap:wrap;">
+            <a href="#" id="payOpenPassBtn" class="cta">OPEN DIGITAL TICKET →</a>
+            <a href="#" id="payDownloadPdfBtn" class="cta cta-secondary">📄 DOWNLOAD PDF TICKET</a>
+          </div>
+        </div>
+
+        <!-- Expired View -->
+        <div id="payExpiredBox" style="display:none; text-align:center; padding:20px 10px;">
+          <div style="font-size:40px; margin-bottom:10px;">⌛</div>
+          <h2 style="font-family:'Cormorant Garamond',Georgia,serif; font-size:30px; color:#ff9c84; margin-bottom:10px;">Payment Window Expired</h2>
+          <p style="color:#d5cbbd; font-size:14px; max-width:520px; margin:0 auto 22px; line-height:1.6;">
+            The 30-minute payment window for this registration has expired. Your registration details have been saved. Please contact <a href="mailto:support@offstagecreators.in" style="color:#e4ad57;">support@offstagecreators.in</a> with your Registration ID to reopen it, or start a new booking.
+          </p>
+          <a href="/events" class="cta">BACK TO EVENTS →</a>
+        </div>
+
+        <!-- Active Payment & Upload Section -->
+        <div id="payUploadSection" style="display:none;">
+          <div class="payment-grid">
+            <div class="qr-panel">
+              <div style="font-size:11px; font-weight:800; letter-spacing:0.12em; color:#e4ad57; text-transform:uppercase;">SCAN &amp; PAY VIA UPI</div>
+              <div class="qr-white-frame" id="payQrFrame">
+                <img id="payQrImg" src="" alt="Event UPI Payment QR">
+              </div>
+              <div id="payNoQr" style="display:none; padding:20px 10px; color:#8e8477; font-size:13px;">Transfer the payable amount to the UPI ID below.</div>
+              <div style="font-size:13px; color:#d5cbbd;">Payee: <strong id="payPayeeName" style="color:#f7eee1;">—</strong></div>
+              <div class="upi-copy-row" id="payUpiRow">
+                <span style="font-family:monospace; font-size:13.5px; font-weight:700; color:#e4ad57;" id="payUpiId">—</span>
+                <button type="button" id="payCopyUpiBtn" style="background:rgba(228,173,87,0.16); border:1px solid #e4ad57; color:#e4ad57; padding:6px 12px; border-radius:6px; font-size:11px; font-weight:800; cursor:pointer;">COPY</button>
+              </div>
+              <p id="payInstructions" style="font-size:12.5px; color:#a89f92; line-height:1.5; margin:10px 0 0; text-align:left;"></p>
+            </div>
+
+            <div>
+              <div style="margin-bottom:16px;">
+                <label class="form-label" for="payUtrInput">UPI Transaction ID / UTR <span style="color:#8e8477; font-weight:500;">(Optional)</span></label>
+                <input type="text" class="form-input" id="payUtrInput" placeholder="e.g. 429108374912" autocomplete="off">
+                <small style="color:#8e8477; font-size:11.5px; display:block; margin-top:5px;">Helps speed up verification by our team.</small>
+              </div>
+
+              <div>
+                <label class="form-label">Payment Screenshot / Receipt <span style="color:#e4ad57;">*</span></label>
+                <div class="dropzone" id="payDropzone">
+                  <div style="font-size:28px; margin-bottom:6px;">📸</div>
+                  <div style="font-size:13.5px; font-weight:700; color:#f7eee1;">Tap or drag &amp; drop screenshot</div>
+                  <div style="font-size:11.5px; color:#8e8477; margin-top:4px;">JPG, JPEG, PNG or PDF • Max 5 MB</div>
+                  <input type="file" id="payFileInput" accept="image/jpeg,image/png,image/webp,image/jpg,application/pdf" style="display:none;">
+                </div>
+
+                <div class="preview-box" id="payPreviewBox">
+                  <img id="payPreviewImg" src="" alt="Payment Proof Preview" style="display:none;">
+                  <div id="payPreviewPdf" style="display:none; padding:18px 14px; text-align:center; color:#e4ad57; font-size:13.5px; font-weight:700;">📄 PDF Selected</div>
+                  <button type="button" class="preview-remove" id="payRemoveFileBtn">✕ Remove</button>
+                </div>
+
+                <div class="progress-wrap" id="payProgressWrap">
+                  <div style="display:flex; justify-content:space-between; font-size:11.5px; color:#e4ad57; font-weight:700; margin-bottom:6px;">
+                    <span id="payProgressLabel">Uploading payment proof…</span>
+                    <span id="payProgressPct">0%</span>
+                  </div>
+                  <div class="progress-track"><div class="progress-fill" id="payProgressFill"></div></div>
+                </div>
+              </div>
+
+              <button type="button" class="cta" id="btnUploadProof" style="width:100%; min-height:52px; margin-top:18px;">SUBMIT PAYMENT SCREENSHOT →</button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </main>
+
+  <script src="/js/payment.js?v=20261217u"></script>
+</body>
+</html>

@@ -3056,6 +3056,10 @@
                 ${isSelectedContext ? '✓ Managing Event' : 'Manage Event'}
               </button>
 
+              <button type="button" class="action-btn btn-view" onclick="openEventRegistrationsView('${evt.slug}', ${Boolean(evt.ticketing && evt.ticketing.enabled)})">
+                🎟️ Registrations
+              </button>
+
               <button type="button" class="action-btn btn-view" onclick="openEditEventModal('${evt.slug}')">
                 ✏️ Edit Details
               </button>
@@ -5737,6 +5741,7 @@
     if (document.getElementById('evtRequireSecondAttendee')) document.getElementById('evtRequireSecondAttendee').checked = Boolean(cfg.coupleSecondAttendeeRequired);
 
     if (document.getElementById('evtTotalTicketCapacity')) document.getElementById('evtTotalTicketCapacity').value = cfg.totalCapacity !== undefined ? cfg.totalCapacity : 150;
+    if (document.getElementById('evtTicketPrefix')) document.getElementById('evtTicketPrefix').value = cfg.ticketPrefix || '';
     if (document.getElementById('evtSalesClosedManual')) document.getElementById('evtSalesClosedManual').checked = Boolean(cfg.salesClosedManual);
 
     const badge = document.getElementById('evtTicketingAvailBadge');
@@ -5768,6 +5773,7 @@
     return {
       enabled,
       totalCapacity: Number(document.getElementById('evtTotalTicketCapacity')?.value) || 0,
+      ticketPrefix: (document.getElementById('evtTicketPrefix')?.value || '').trim().toUpperCase(),
       salesClosedManual: Boolean(document.getElementById('evtSalesClosedManual')?.checked),
       salesOpenAt: safeIsoFromDatetimeLocal(openRaw),
       salesCloseAt: safeIsoFromDatetimeLocal(closeRaw),
@@ -5819,11 +5825,41 @@
     return params;
   }
 
+  function formatTicketStatusBadge(statusRaw) {
+    const s = String(statusRaw || '').toUpperCase();
+    if (['PAYMENT_APPROVED', 'PAID', 'CONFIRMED'].includes(s)) {
+      return '<span class="status-pill status-APPROVED">✓ Approved</span>';
+    }
+    if (['PAYMENT_REJECTED', 'REJECTED'].includes(s)) {
+      return '<span class="status-pill status-REJECTED">✕ Rejected</span>';
+    }
+    if (s === 'PAYMENT_EXPIRED' || s === 'EXPIRED') {
+      return '<span class="status-pill status-REJECTED" style="background:rgba(226,105,71,0.12); color:#ff9e85;">⌛ Expired</span>';
+    }
+    if (s === 'AWAITING_PAYMENT') {
+      return '<span class="status-pill status-VERIFIED" style="background:rgba(228,173,87,0.14); color:#e4ad57; border-color:rgba(228,173,87,0.4);">⏳ Awaiting Payment</span>';
+    }
+    return '<span class="status-pill status-VERIFIED">🔍 Payment Under Review</span>';
+  }
+
+  window.openEventRegistrationsView = function (slug, hasTicketing) {
+    onGlobalEventChange(slug);
+    if (hasTicketing) {
+      const tsEvSel = document.getElementById('tsEventFilter');
+      if (tsEvSel) tsEvSel.value = slug;
+      switchTab('ticketSales');
+    } else {
+      const regEvSel = document.getElementById('regEventFilter');
+      if (regEvSel) regEvSel.value = slug;
+      switchTab('registrations');
+    }
+  };
+
   window.loadTicketSales = async function (page = 1) {
     currentTsPage = page;
     const wrapper = document.getElementById('tsTableWrapper');
     if (!wrapper) return;
-    wrapper.innerHTML = '<div class="empty-state"><p>Loading ticket bookings…</p></div>';
+    wrapper.innerHTML = '<div class="empty-state"><p>Loading ticket registrations…</p></div>';
 
     try {
       const qs = buildTicketSalesQueryParams(page).toString();
@@ -5836,10 +5872,13 @@
       }
 
       const s = data.stats || {};
-      setText('tsStatTotal', s.totalBookings ?? 0);
-      setText('tsStatApproved', s.approvedBookings ?? 0);
-      setText('tsStatPending', s.pendingVerification ?? 0);
-      setText('tsStatRejected', s.rejectedBookings ?? 0);
+      setText('tsStatTotal', s.totalRegistrations ?? s.totalBookings ?? 0);
+      setText('tsStatAwaiting', s.awaitingPayments ?? 0);
+      setText('tsStatPending', s.paymentsUnderReview ?? s.pendingVerification ?? 0);
+      setText('tsStatApproved', s.approvedPayments ?? s.approvedBookings ?? 0);
+      setText('tsStatRejected', s.rejectedPayments ?? s.rejectedBookings ?? 0);
+      setText('tsStatExpired', s.expiredRegistrations ?? 0);
+      setText('tsStatIssued', s.totalTicketsIssued ?? 0);
       setText('tsStatRevenue', `₹${Number(s.totalConfirmedRevenue || 0).toLocaleString('en-IN')}`);
       setText('tsStatSingleSold', s.singlePassesSold ?? 0);
       setText('tsStatCoupleSold', s.couplePassesSold ?? 0);
@@ -5847,7 +5886,7 @@
 
       const list = data.bookings || [];
       if (!list.length) {
-        wrapper.innerHTML = '<div class="empty-state"><p>No ticket bookings match your current filters.</p></div>';
+        wrapper.innerHTML = '<div class="empty-state"><p>No registrations match your current filters.</p></div>';
         document.getElementById('tsPaginationBar').innerHTML = '';
         return;
       }
@@ -5856,17 +5895,15 @@
         <table class="reg-table">
           <thead>
             <tr>
-              <th>Booking ID</th>
-              <th>Customer Name</th>
-              <th>Mobile Number</th>
+              <th>Registration ID</th>
+              <th>Participant Name</th>
+              <th>Phone</th>
               <th>Email</th>
-              <th>Ticket Type</th>
-              <th>Qty</th>
-              <th>Selected Performers</th>
+              <th>Ticket Category</th>
               <th>Amount</th>
-              <th>UTR</th>
+              <th>Registration Date</th>
               <th>Payment Status</th>
-              <th>Booking Date</th>
+              <th>Ticket Serial Number</th>
               <th>Actions</th>
             </tr>
           </thead>
@@ -5874,34 +5911,42 @@
       `;
 
       list.forEach(b => {
-        const payPillClass = b.paymentStatus === 'PAID'
-          ? 'status-APPROVED'
-          : (b.paymentStatus === 'REJECTED' ? 'status-REJECTED' : 'status-VERIFIED');
-        const performersStr = (b.selectedPerformers || []).join(', ') || '—';
-        const isPending = b.paymentStatus !== 'PAID' && b.bookingStatus !== 'CONFIRMED';
+        const pStat = String(b.paymentStatus || '').toUpperCase();
+        const isApproved = ['PAYMENT_APPROVED', 'PAID'].includes(pStat) || ['PAYMENT_APPROVED', 'CONFIRMED'].includes(String(b.bookingStatus || '').toUpperCase());
+        const isExpired = pStat === 'PAYMENT_EXPIRED';
+        const isUnderReview = ['PAYMENT_UNDER_REVIEW', 'PENDING'].includes(pStat);
+        const canApproveOrReject = !isApproved && !isExpired && (isUnderReview || b.hasScreenshot);
+        const serialText = (b.ticketSerials && b.ticketSerials.length) ? b.ticketSerials.join(', ') : (b.ticketId || '—');
 
         html += `
           <tr>
-            <td class="id-cell">${escHtml(b.bookingId)}</td>
+            <td class="id-cell">
+              <div>${escHtml(b.registrationId || b.bookingId)}</div>
+              ${b.utrNumber ? `<div style="font-size:10.5px; color:#8e8477; font-family:monospace;">UTR: ${escHtml(b.utrNumber)}</div>` : ''}
+            </td>
             <td class="name-cell">
               <div>${escHtml(b.customerName)}</div>
+              ${b.city ? `<div style="font-size:11px; color:#8e8477;">📍 ${escHtml(b.city)}${b.instagram ? ` · @${escHtml(b.instagram)}` : ''}</div>` : (b.instagram ? `<div style="font-size:11px; color:#e4ad57;">@${escHtml(b.instagram)}</div>` : '')}
               ${b.secondAttendeeName ? `<div style="font-size:11px; color:#8e8477;">+ ${escHtml(b.secondAttendeeName)}</div>` : ''}
             </td>
             <td>${escHtml(b.customerPhone)}</td>
             <td style="font-size:12px;">${escHtml(b.customerEmail)}</td>
-            <td>${escHtml(b.ticketTypeName)}</td>
-            <td><strong>${b.quantity}</strong></td>
-            <td style="font-size:12px; max-width:180px;">${escHtml(performersStr)}</td>
+            <td>
+              <div>${escHtml(b.ticketTypeName)}</div>
+              <div style="font-size:11px; color:#8e8477;">Qty: <strong>${b.quantity}</strong></div>
+            </td>
             <td style="font-weight:800; color:#e4ad57;">₹${Number(b.totalAmount || 0).toLocaleString('en-IN')}</td>
-            <td style="font-family:monospace; font-size:12px;">${escHtml(b.utrNumber || '—')}</td>
-            <td><span class="status-pill ${payPillClass}">${escHtml(b.paymentStatus)}</span></td>
             <td style="font-size:11.5px; color:#8e8477;">${formatDate(b.createdAt)}</td>
+            <td>${formatTicketStatusBadge(pStat)}</td>
+            <td style="font-family:monospace; font-weight:800; color:${isApproved ? '#6edb8c' : '#8e8477'};">${escHtml(serialText)}</td>
             <td>
               <div style="display:flex; gap:6px; flex-wrap:wrap;">
                 <button type="button" class="action-btn btn-view" onclick="openTicketBookingModal('${escHtml(b.bookingId)}')">Details</button>
-                ${b.hasScreenshot ? `<button type="button" class="action-btn btn-view" onclick="viewTicketScreenshot('${escHtml(b.bookingId)}')">Screenshot</button>` : ''}
-                ${isPending ? `<button type="button" class="action-btn btn-approve" onclick="approveTicketBooking('${escHtml(b.bookingId)}')">Approve</button>` : ''}
-                ${isPending ? `<button type="button" class="action-btn btn-reject" onclick="openTicketRejectModal('${escHtml(b.bookingId)}')">Reject</button>` : ''}
+                ${b.hasScreenshot ? `<button type="button" class="action-btn btn-view" onclick="viewTicketScreenshot('${escHtml(b.bookingId)}', '${escHtml(b.screenshotMime || '')}')">Screenshot</button>` : ''}
+                ${isApproved ? `<button type="button" class="action-btn btn-approve" onclick="openTicketBookingModal('${escHtml(b.bookingId)}')">Ticket Preview</button>` : ''}
+                ${canApproveOrReject ? `<button type="button" class="action-btn btn-approve" onclick="approveTicketBooking('${escHtml(b.bookingId)}')">Approve</button>` : ''}
+                ${canApproveOrReject ? `<button type="button" class="action-btn btn-reject" onclick="openTicketRejectModal('${escHtml(b.bookingId)}')">Reject</button>` : ''}
+                ${isExpired ? `<button type="button" class="action-btn btn-approve" onclick="reopenExpiredTicketBooking('${escHtml(b.bookingId)}')">↻ Reopen</button>` : ''}
                 <button type="button" class="action-btn btn-view" onclick="resendTicketBookingEmail('${escHtml(b.bookingId)}')">Resend Email</button>
               </div>
             </td>
@@ -5914,7 +5959,7 @@
 
       const pg = data.pagination || { page: 1, totalPages: 1, total: list.length };
       document.getElementById('tsPaginationBar').innerHTML = `
-        <div style="font-size:12.5px; color:#8e8477;">Showing page ${pg.page} of ${pg.totalPages} (${pg.total} total bookings)</div>
+        <div style="font-size:12.5px; color:#8e8477;">Showing page ${pg.page} of ${pg.totalPages} (${pg.total} total registrations)</div>
         <div style="display:flex; gap:8px;">
           <button type="button" class="action-btn btn-view" ${pg.page <= 1 ? 'disabled' : ''} onclick="loadTicketSales(${pg.page - 1})">← Previous</button>
           <button type="button" class="action-btn btn-view" ${pg.page >= pg.totalPages ? 'disabled' : ''} onclick="loadTicketSales(${pg.page + 1})">Next →</button>
@@ -5925,20 +5970,27 @@
     }
   };
 
-  async function fetchProtectedScreenshotObjectUrl(bookingId) {
+  async function fetchProtectedScreenshotMedia(bookingId) {
     if (screenshotBlobCache.has(bookingId)) return screenshotBlobCache.get(bookingId);
     const res = await adminFetch(`/api/admin/tickets/bookings/${encodeURIComponent(bookingId)}/screenshot`);
-    if (!res.ok) throw new Error('Could not load screenshot');
+    if (!res.ok) throw new Error('Could not load payment proof');
     const blob = await res.blob();
+    const mime = res.headers.get('content-type') || blob.type || 'image/jpeg';
     const objUrl = URL.createObjectURL(blob);
-    screenshotBlobCache.set(bookingId, objUrl);
-    return objUrl;
+    const entry = { objUrl, mime };
+    screenshotBlobCache.set(bookingId, entry);
+    return entry;
   }
 
-  window.viewTicketScreenshot = async function (bookingId) {
+  window.viewTicketScreenshot = async function (bookingId, hintMime = '') {
     try {
-      const objUrl = await fetchProtectedScreenshotObjectUrl(bookingId);
-      openLightbox(objUrl);
+      const media = await fetchProtectedScreenshotMedia(bookingId);
+      const isPdf = (media.mime || hintMime || '').includes('pdf');
+      if (isPdf) {
+        window.open(media.objUrl, '_blank', 'noopener');
+      } else {
+        openLightbox(media.objUrl);
+      }
     } catch (err) {
       alert('Failed to load payment screenshot: ' + err.message);
     }
@@ -5966,57 +6018,151 @@
       }
 
       const b = data.booking;
-      const t = data.ticket;
-      let screenshotHtml = '<span style="color:#8e8477;">No screenshot attached</span>';
+      const tickets = Array.isArray(data.tickets) && data.tickets.length ? data.tickets : (data.ticket ? [data.ticket] : []);
+      let screenshotHtml = '<span style="color:#8e8477;">No payment screenshot uploaded yet</span>';
       if (b.hasScreenshot) {
         screenshotHtml = `<div id="tbScreenshotHolder" style="margin-top:8px;"><span style="color:#8e8477; font-size:12px;">Loading payment proof…</span></div>`;
       }
 
+      const ticketsHtml = tickets.length > 0 ? `
+        <div style="margin-top:16px; border-top:1px solid #2a231c; padding-top:14px;">
+          <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px; flex-wrap:wrap; gap:8px;">
+            <div class="admin-label" style="margin:0;">Issued Sequential Tickets (${tickets.length})</div>
+            ${b.pdfApiUrl ? `<button type="button" class="action-btn btn-view" onclick="downloadAdminTicketPdf('${escHtml(b.bookingId)}')">📄 Download Official PDF</button>` : ''}
+          </div>
+          <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(220px, 1fr)); gap:10px;">
+            ${tickets.map(tk => `
+              <div style="background:#0d0c0a; border:1px solid #2a231c; border-radius:10px; padding:12px;">
+                <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px;">
+                  <strong style="font-family:monospace; color:#e4ad57; font-size:14px;">${escHtml(tk.ticketNumber || tk.ticketId)}</strong>
+                  <span style="font-size:11px; color:${tk.status === 'VALID' ? '#6edb8c' : '#e4ad57'}; font-weight:700;">${escHtml(tk.status)}</span>
+                </div>
+                ${tk.qrCodeDataUrl ? `<img src="${tk.qrCodeDataUrl}" alt="QR ${escHtml(tk.ticketId)}" style="width:120px; height:120px; background:#fff; padding:6px; border-radius:8px; display:block; margin:0 auto 8px;">` : ''}
+                <div style="display:flex; gap:6px; justify-content:center; flex-wrap:wrap;">
+                  <a href="${escHtml(tk.verifyUrl)}" target="_blank" rel="noopener" class="action-btn btn-view" style="font-size:11px; text-decoration:none;">Verify Page ↗</a>
+                  ${tk.status === 'VALID' ? `<button type="button" class="action-btn btn-approve" style="font-size:11px;" onclick="checkinTicketFromModal('${escHtml(tk.validationToken)}', '${escHtml(b.bookingId)}')">✓ Check In</button>` : ''}
+                </div>
+              </div>
+            `).join('')}
+          </div>
+        </div>
+      ` : '';
+
       body.innerHTML = `
-        <div class="modal-row"><span class="modal-label">Booking ID</span><span class="modal-value" style="font-family:monospace; color:#e4ad57;">${escHtml(b.bookingId)}</span></div>
+        <div class="modal-row"><span class="modal-label">Registration ID</span><span class="modal-value" style="font-family:monospace; color:#e4ad57;">${escHtml(b.bookingId)}</span></div>
         <div class="modal-row"><span class="modal-label">Event</span><span class="modal-value">${escHtml(b.eventName)}</span></div>
-        <div class="modal-row"><span class="modal-label">Customer Name</span><span class="modal-value">${escHtml(b.customerName)}</span></div>
+        <div class="modal-row"><span class="modal-label">Participant Name</span><span class="modal-value">${escHtml(b.customerName)}</span></div>
         <div class="modal-row"><span class="modal-label">Mobile Number</span><span class="modal-value">${escHtml(b.customerPhone)}</span></div>
         <div class="modal-row"><span class="modal-label">Email Address</span><span class="modal-value">${escHtml(b.customerEmail)}</span></div>
+        ${b.city ? `<div class="modal-row"><span class="modal-label">City</span><span class="modal-value">${escHtml(b.city)}</span></div>` : ''}
+        ${b.instagram ? `<div class="modal-row"><span class="modal-label">Instagram</span><span class="modal-value">@${escHtml(b.instagram)}</span></div>` : ''}
         ${b.secondAttendeeName ? `<div class="modal-row"><span class="modal-label">Second Attendee</span><span class="modal-value">${escHtml(b.secondAttendeeName)}</span></div>` : ''}
         <div class="modal-row"><span class="modal-label">Ticket Details</span><span class="modal-value">${escHtml(b.ticketTypeName)} × ${b.quantity} (₹${b.unitPrice} each)</span></div>
         <div class="modal-row"><span class="modal-label">Selected Performers</span><span class="modal-value">${escHtml((b.selectedPerformers || []).join(', '))}</span></div>
         <div class="modal-row"><span class="modal-label">Amount Expected</span><span class="modal-value" style="color:#e4ad57;">₹${Number(b.amountExpected || 0).toLocaleString('en-IN')}</span></div>
-        <div class="modal-row"><span class="modal-label">Amount Submitted</span><span class="modal-value">₹${Number(b.amountSubmitted || 0).toLocaleString('en-IN')}</span></div>
         <div class="modal-row"><span class="modal-label">Transaction ID / UTR</span><span class="modal-value" style="font-family:monospace; color:#e4ad57;">${escHtml(b.utrNumber || '—')}</span></div>
-        <div class="modal-row"><span class="modal-label">Payment / Booking Status</span><span class="modal-value">${escHtml(b.paymentStatus)} / ${escHtml(b.bookingStatus)}</span></div>
-        <div class="modal-row"><span class="modal-label">Booking Timestamp</span><span class="modal-value">${formatDate(b.createdAt)}</span></div>
+        <div class="modal-row"><span class="modal-label">Payment Status</span><span class="modal-value">${escHtml(b.paymentStatus)}</span></div>
+        <div class="modal-row"><span class="modal-label">Registration Time</span><span class="modal-value">${formatDate(b.createdAt)}</span></div>
+        ${b.paymentDeadline ? `<div class="modal-row"><span class="modal-label">Payment Deadline</span><span class="modal-value">${formatDate(b.paymentDeadline)}</span></div>` : ''}
+        ${b.paymentSubmittedAt ? `<div class="modal-row"><span class="modal-label">Screenshot Uploaded</span><span class="modal-value">${formatDate(b.paymentSubmittedAt)}</span></div>` : ''}
         ${b.rejectionReason ? `<div class="modal-row"><span class="modal-label">Rejection Reason</span><span class="modal-value" style="color:#ff9e85;">${escHtml(b.rejectionReason)}</span></div>` : ''}
-        ${t ? `<div class="modal-row"><span class="modal-label">Issued Ticket ID</span><span class="modal-value" style="font-family:monospace; color:#6edb8c;">${escHtml(t.ticketId)} (${escHtml(t.status)})</span></div>` : ''}
+        ${ticketsHtml}
         <div style="margin-top:16px; border-top:1px solid #2a231c; padding-top:14px;">
-          <div class="admin-label">Payment Screenshot</div>
+          <div class="admin-label">Payment Screenshot / Proof</div>
           ${screenshotHtml}
         </div>
       `;
 
       if (b.hasScreenshot) {
-        fetchProtectedScreenshotObjectUrl(b.bookingId).then(objUrl => {
+        fetchProtectedScreenshotMedia(b.bookingId).then(media => {
           const holder = document.getElementById('tbScreenshotHolder');
-          if (holder) {
-            holder.innerHTML = `<img src="${objUrl}" alt="Payment Screenshot" onclick="openLightbox('${objUrl}')" style="max-width:100%; max-height:280px; border-radius:10px; border:1px solid #2a231c; cursor:zoom-in;">`;
+          if (!holder) return;
+          if ((media.mime || b.screenshotMime || '').includes('pdf')) {
+            holder.innerHTML = `
+              <div style="display:flex; flex-direction:column; gap:8px;">
+                <iframe src="${media.objUrl}" style="width:100%; height:320px; border:1px solid #2a231c; border-radius:10px; background:#fff;"></iframe>
+                <a href="${media.objUrl}" target="_blank" rel="noopener" class="action-btn btn-view" style="align-self:flex-start; text-decoration:none;">📄 Open PDF Proof in New Tab ↗</a>
+              </div>
+            `;
+          } else {
+            holder.innerHTML = `<img src="${media.objUrl}" alt="Payment Screenshot" onclick="openLightbox('${media.objUrl}')" style="max-width:100%; max-height:280px; border-radius:10px; border:1px solid #2a231c; cursor:zoom-in;">`;
           }
         }).catch(() => {
           const holder = document.getElementById('tbScreenshotHolder');
-          if (holder) holder.innerHTML = '<span style="color:#e26947; font-size:12px;">Unable to load screenshot image.</span>';
+          if (holder) holder.innerHTML = '<span style="color:#e26947; font-size:12px;">Unable to load screenshot proof.</span>';
         });
       }
 
-      const isPending = b.paymentStatus !== 'PAID' && b.bookingStatus !== 'CONFIRMED';
+      const pStat = String(b.paymentStatus || '').toUpperCase();
+      const isApproved = ['PAYMENT_APPROVED', 'PAID'].includes(pStat) || ['PAYMENT_APPROVED', 'CONFIRMED'].includes(String(b.bookingStatus || '').toUpperCase());
+      const isExpired = pStat === 'PAYMENT_EXPIRED';
+      const canAct = !isApproved && !isExpired && (b.hasScreenshot || Number(b.amountExpected || 0) === 0);
+
       actions.innerHTML = `
         <button type="button" class="action-btn btn-view" onclick="closeTicketBookingModal()">Close</button>
         <div style="display:flex; gap:10px; flex-wrap:wrap;">
           <button type="button" class="action-btn btn-view" onclick="resendTicketBookingEmail('${escHtml(b.bookingId)}')">Resend Email</button>
-          ${isPending ? `<button type="button" class="action-btn btn-reject" onclick="openTicketRejectModal('${escHtml(b.bookingId)}')">REJECT PAYMENT</button>` : ''}
-          ${isPending ? `<button type="button" class="cta" style="padding:8px 18px; font-size:12px;" onclick="approveTicketBooking('${escHtml(b.bookingId)}')">✓ APPROVE PAYMENT</button>` : ''}
+          ${isExpired ? `<button type="button" class="action-btn btn-approve" onclick="reopenExpiredTicketBooking('${escHtml(b.bookingId)}')">↻ Reopen 30m Window</button>` : ''}
+          ${canAct ? `<button type="button" class="action-btn btn-reject" onclick="openTicketRejectModal('${escHtml(b.bookingId)}')">REJECT PAYMENT</button>` : ''}
+          ${canAct ? `<button type="button" class="cta" style="padding:8px 18px; font-size:12px;" onclick="approveTicketBooking('${escHtml(b.bookingId)}')">✓ APPROVE PAYMENT</button>` : ''}
         </div>
       `;
     } catch (err) {
       body.innerHTML = '<p style="color:#e26947;">Network error loading booking details.</p>';
+    }
+  };
+
+  window.downloadAdminTicketPdf = async function (bookingId) {
+    try {
+      const res = await adminFetch(`/api/admin/tickets/bookings/${encodeURIComponent(bookingId)}/pdf`);
+      if (!res.ok) return alert('Failed to generate PDF ticket.');
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `Offstage-Ticket-${bookingId}.pdf`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+    } catch (err) {
+      alert('Failed to download PDF: ' + err.message);
+    }
+  };
+
+  window.reopenExpiredTicketBooking = function (bookingId) {
+    openConfirmModal({
+      title: 'Reopen Expired Registration',
+      message: `Reopen registration <strong>${escHtml(bookingId)}</strong> for another 30-minute payment window?`,
+      confirmText: '↻ Reopen Registration',
+      onConfirm: async () => {
+        try {
+          const res = await adminFetch(`/api/admin/tickets/bookings/${encodeURIComponent(bookingId)}/reopen`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ extensionMinutes: 30 })
+          });
+          const data = await res.json();
+          if (!res.ok || !data.success) return alert(data.error || 'Failed to reopen registration.');
+          closeTicketBookingModal();
+          await loadTicketSales(currentTsPage);
+          alert(data.message || 'Registration reopened!');
+        } catch (_) {
+          alert('Network error reopening registration.');
+        }
+      }
+    });
+  };
+
+  window.checkinTicketFromModal = async function (token, bookingId) {
+    try {
+      const res = await adminFetch(`/api/admin/tickets/verify/${encodeURIComponent(token)}/checkin`, { method: 'POST' });
+      const data = await res.json();
+      if (!res.ok || !data.success) return alert(data.error || 'Check-in failed.');
+      await openTicketBookingModal(bookingId);
+      alert(data.message || 'Ticket checked in!');
+    } catch (_) {
+      alert('Network error checking in ticket.');
     }
   };
 

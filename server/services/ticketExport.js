@@ -14,6 +14,8 @@ const HEADERS = [
   { key: 'customerName', header: 'Customer Name', width: 24 },
   { key: 'customerPhone', header: 'Mobile Number', width: 18, isPhone: true },
   { key: 'customerEmail', header: 'Email Address', width: 28 },
+  { key: 'city', header: 'City', width: 18 },
+  { key: 'instagram', header: 'Instagram', width: 18 },
   { key: 'secondAttendeeName', header: 'Second Attendee', width: 22 },
   { key: 'ticketTypeName', header: 'Ticket Type', width: 18 },
   { key: 'quantity', header: 'Quantity', width: 12, isNumber: true },
@@ -21,11 +23,13 @@ const HEADERS = [
   { key: 'totalAmount', header: 'Total Amount (INR)', width: 18, isNumber: true },
   { key: 'selectedPerformers', header: 'Selected Performers', width: 32, wrap: true },
   { key: 'utrNumber', header: 'UTR / Transaction ID', width: 24 },
-  { key: 'paymentStatus', header: 'Payment Status', width: 16 },
+  { key: 'paymentStatus', header: 'Payment Status', width: 22 },
   { key: 'bookingStatus', header: 'Booking Status', width: 22 },
-  { key: 'ticketId', header: 'Issued Ticket ID', width: 18 },
+  { key: 'ticketId', header: 'Ticket Serial Number(s)', width: 24 },
   { key: 'rejectionReason', header: 'Rejection Reason', width: 26, wrap: true },
-  { key: 'createdAt', header: 'Booking Date', width: 22 },
+  { key: 'createdAt', header: 'Registration Date', width: 22 },
+  { key: 'paymentDeadline', header: 'Payment Deadline', width: 22 },
+  { key: 'paymentSubmittedAt', header: 'Screenshot Uploaded At', width: 22 },
   { key: 'approvedAt', header: 'Approved At', width: 22 },
   { key: 'screenshotUrl', header: 'Payment Screenshot (Admin)', width: 42 }
 ];
@@ -55,12 +59,17 @@ function mapBookingRow(b, eventMap = {}, baseUrl = 'https://offstagecreators.in'
   const screenshotUrl = b.payment_screenshot_ref
     ? `${baseUrl}/api/admin/tickets/bookings/${encodeURIComponent(b.booking_id)}/screenshot`
     : '';
+  const ticketSerials = Array.isArray(b.ticketSerialNumbers) && b.ticketSerialNumbers.length > 0
+    ? b.ticketSerialNumbers.join(', ')
+    : (b.issuedTicket?.ticket_id || '');
   return {
     bookingId: b.booking_id || '',
     eventName: eventMap[b.event_slug] || b.event_slug || '',
     customerName: b.customer_name || '',
     customerPhone: String(b.customer_phone || '').trim(),
     customerEmail: b.customer_email || '',
+    city: b.city || '',
+    instagram: b.instagram ? `@${String(b.instagram).replace(/^@+/, '')}` : '',
     secondAttendeeName: b.second_attendee_name || '',
     ticketTypeName: b.ticket_type_name || '',
     quantity: Number(b.quantity || 1),
@@ -68,11 +77,13 @@ function mapBookingRow(b, eventMap = {}, baseUrl = 'https://offstagecreators.in'
     totalAmount: Number(b.total_amount || 0),
     selectedPerformers: performers,
     utrNumber: b.utr_number || '',
-    paymentStatus: String(b.payment_status || 'PENDING').toUpperCase(),
-    bookingStatus: String(b.booking_status || 'PENDING_VERIFICATION').toUpperCase(),
-    ticketId: b.issuedTicket?.ticket_id || '',
+    paymentStatus: String(b.payment_status || 'AWAITING_PAYMENT').toUpperCase(),
+    bookingStatus: String(b.booking_status || 'AWAITING_PAYMENT').toUpperCase(),
+    ticketId: ticketSerials,
     rejectionReason: b.rejection_reason || '',
     createdAt: formatDate(b.created_at),
+    paymentDeadline: formatDate(b.payment_deadline),
+    paymentSubmittedAt: formatDate(b.payment_submitted_at),
     approvedAt: formatDate(b.approved_at),
     screenshotUrl
   };

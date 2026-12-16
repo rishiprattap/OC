@@ -20,6 +20,7 @@ const PRIVATE_PROOFS_DIR = path.join(__dirname, '..', '..', 'storage', 'private-
 const PUBLIC_ASSETS_DIR = path.join(__dirname, '..', '..', 'uploads', 'event-assets');
 
 const ALLOWED_IMAGE_MIMES = new Set(['image/jpeg', 'image/jpg', 'image/png', 'image/webp']);
+const ALLOWED_PROOF_MIMES = new Set(['image/jpeg', 'image/jpg', 'image/png', 'image/webp', 'application/pdf']);
 const MAX_PROOF_BYTES = 5 * 1024 * 1024; // 5 MB
 
 /**
@@ -42,12 +43,24 @@ function detectImageSignature(buffer) {
   return null;
 }
 
+/**
+ * Inspect file magic bytes for payment proof uploads (JPG, JPEG, PNG, WebP, or PDF).
+ */
+function detectProofSignature(buffer) {
+  const imgSig = detectImageSignature(buffer);
+  if (imgSig) return imgSig;
+  if (Buffer.isBuffer(buffer) && buffer.length >= 5 && buffer.slice(0, 5).toString('ascii') === '%PDF-') {
+    return 'application/pdf';
+  }
+  return null;
+}
+
 function validateImageUpload(file) {
   if (!file || !file.buffer || file.buffer.length === 0) {
-    return { valid: false, error: 'Payment screenshot file is required.' };
+    return { valid: false, error: 'Image file is required.' };
   }
   if (file.size > MAX_PROOF_BYTES || file.buffer.length > MAX_PROOF_BYTES) {
-    return { valid: false, error: 'Screenshot file size exceeds 5 MB limit.' };
+    return { valid: false, error: 'Image file size exceeds 5 MB limit.' };
   }
   const declaredMime = String(file.mimetype || '').toLowerCase();
   if (!ALLOWED_IMAGE_MIMES.has(declaredMime)) {
@@ -58,6 +71,27 @@ function validateImageUpload(file) {
     return { valid: false, error: 'Uploaded file is not a valid JPG, PNG, or WebP image.' };
   }
   const ext = sigMime === 'image/png' ? '.png' : (sigMime === 'image/webp' ? '.webp' : '.jpg');
+  return { valid: true, mimeType: sigMime, ext };
+}
+
+function validateProofUpload(file) {
+  if (!file || !file.buffer || file.buffer.length === 0) {
+    return { valid: false, error: 'Payment screenshot file is required.' };
+  }
+  if (file.size > MAX_PROOF_BYTES || file.buffer.length > MAX_PROOF_BYTES) {
+    return { valid: false, error: 'Payment proof file size exceeds 5 MB limit.' };
+  }
+  const declaredMime = String(file.mimetype || '').toLowerCase();
+  if (!ALLOWED_PROOF_MIMES.has(declaredMime)) {
+    return { valid: false, error: 'Invalid file type. Only JPG, JPEG, PNG, WebP, and PDF files are allowed.' };
+  }
+  const sigMime = detectProofSignature(file.buffer);
+  if (!sigMime) {
+    return { valid: false, error: 'Uploaded file is not a valid JPG, PNG, WebP image or PDF document.' };
+  }
+  const ext = sigMime === 'application/pdf'
+    ? '.pdf'
+    : (sigMime === 'image/png' ? '.png' : (sigMime === 'image/webp' ? '.webp' : '.jpg'));
   return { valid: true, mimeType: sigMime, ext };
 }
 
@@ -130,7 +164,7 @@ async function uploadToCloudinary({ buffer, folder, publicId, mimeType, isPublic
   form.append('type', uploadType);
   form.append('signature', signature);
 
-  const res = await fetch(`https://api.cloudinary.com/v1_1/${cfg.cloudName}/image/upload`, {
+  const res = await fetch(`https://api.cloudinary.com/v1_1/${cfg.cloudName}/auto/upload`, {
     method: 'POST',
     body: form
   });
@@ -153,7 +187,7 @@ async function uploadToCloudinary({ buffer, folder, publicId, mimeType, isPublic
  * Returns { ref, mimeType, originalName, size }.
  */
 async function savePrivatePaymentProof(file, contextKey = 'booking') {
-  const check = validateImageUpload(file);
+  const check = validateProofUpload(file);
   if (!check.valid) {
     const err = new Error(check.error);
     err.status = 400;
@@ -362,8 +396,11 @@ async function readPublicAsset(storageKey) {
 module.exports = {
   MAX_PROOF_BYTES,
   ALLOWED_IMAGE_MIMES,
+  ALLOWED_PROOF_MIMES,
   detectImageSignature,
+  detectProofSignature,
   validateImageUpload,
+  validateProofUpload,
   savePrivatePaymentProof,
   savePublicEventQr,
   readPrivatePaymentProof,

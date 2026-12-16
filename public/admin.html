@@ -1848,12 +1848,15 @@
           </div>
         </div>
 
-        <!-- 8 Overview Cards -->
+        <!-- Overview Stats Cards -->
         <div class="stats-grid" id="tsStatsGrid" style="margin-bottom:22px;">
-          <div class="stat-card"><div class="stat-label">Total Bookings</div><div class="stat-value" id="tsStatTotal">—</div></div>
-          <div class="stat-card"><div class="stat-label">Approved Bookings</div><div class="stat-value green" id="tsStatApproved">—</div></div>
-          <div class="stat-card"><div class="stat-label">Pending Verification</div><div class="stat-value gold" id="tsStatPending">—</div></div>
-          <div class="stat-card"><div class="stat-label">Rejected Bookings</div><div class="stat-value orange" id="tsStatRejected">—</div></div>
+          <div class="stat-card"><div class="stat-label">Total Registrations</div><div class="stat-value" id="tsStatTotal">—</div></div>
+          <div class="stat-card"><div class="stat-label">Awaiting Payment</div><div class="stat-value gold" id="tsStatAwaiting">—</div></div>
+          <div class="stat-card"><div class="stat-label">Payment Under Review</div><div class="stat-value gold" id="tsStatPending">—</div></div>
+          <div class="stat-card"><div class="stat-label">Approved Payments</div><div class="stat-value green" id="tsStatApproved">—</div></div>
+          <div class="stat-card"><div class="stat-label">Rejected Payments</div><div class="stat-value orange" id="tsStatRejected">—</div></div>
+          <div class="stat-card"><div class="stat-label">Expired Registrations</div><div class="stat-value orange" id="tsStatExpired">—</div></div>
+          <div class="stat-card"><div class="stat-label">Total Tickets Issued</div><div class="stat-value green" id="tsStatIssued">—</div></div>
           <div class="stat-card"><div class="stat-label">Confirmed Revenue</div><div class="stat-value green" id="tsStatRevenue">—</div></div>
           <div class="stat-card"><div class="stat-label">Single Passes Sold</div><div class="stat-value" id="tsStatSingleSold">—</div></div>
           <div class="stat-card"><div class="stat-label">Couple Passes Sold</div><div class="stat-value gold" id="tsStatCoupleSold">—</div></div>
@@ -1862,20 +1865,22 @@
 
         <!-- Filters & Search -->
         <div class="controls-bar" style="display:flex; gap:10px; flex-wrap:wrap; align-items:center;">
-          <input type="search" class="search-input" id="tsSearchInput" placeholder="Search Booking ID, customer, mobile, email, UTR…" oninput="loadTicketSales(1)">
+          <input type="search" class="search-input" id="tsSearchInput" placeholder="Search Reg ID, serial (AMC-001), name, phone, email, UTR…" oninput="loadTicketSales(1)">
           <select class="filter-select" id="tsEventFilter" onchange="loadTicketSales(1)">
             <option value="">All Events</option>
           </select>
           <select class="filter-select" id="tsTypeFilter" onchange="loadTicketSales(1)">
-            <option value="ALL">All Ticket Types</option>
+            <option value="ALL">All Ticket Categories</option>
             <option value="single">Single Pass</option>
             <option value="couple">Couple Pass</option>
           </select>
           <select class="filter-select" id="tsPaymentStatusFilter" onchange="loadTicketSales(1)">
-            <option value="ALL">All Payment Statuses</option>
-            <option value="PENDING">Pending Verification</option>
-            <option value="PAID">Paid / Approved</option>
-            <option value="REJECTED">Rejected</option>
+            <option value="ALL">All Registrations</option>
+            <option value="AWAITING_PAYMENT">Awaiting Payment</option>
+            <option value="PAYMENT_UNDER_REVIEW">Payment Under Review</option>
+            <option value="PAYMENT_APPROVED">Approved</option>
+            <option value="PAYMENT_REJECTED">Rejected</option>
+            <option value="PAYMENT_EXPIRED">Payment Expired</option>
           </select>
           <input type="date" class="filter-select" id="tsDateFrom" title="From Date" onchange="loadTicketSales(1)">
           <input type="date" class="filter-select" id="tsDateTo" title="To Date" onchange="loadTicketSales(1)">
@@ -2694,10 +2699,14 @@
                   <span>B. Event Capacity &amp; Inventory</span>
                   <span id="evtTicketingAvailBadge" class="status-pill status-VERIFIED" style="font-size:10.5px;">—</span>
                 </div>
-                <div class="form-grid-2">
+                <div class="form-grid-3">
                   <div>
                     <label class="admin-label">Total Ticket Inventory (0 = use per-type sum)</label>
                     <input type="number" class="admin-input" id="evtTotalTicketCapacity" min="0" value="150">
+                  </div>
+                  <div>
+                    <label class="admin-label">Ticket Serial Prefix (e.g. AMC → AMC-001)</label>
+                    <input type="text" class="admin-input" id="evtTicketPrefix" maxlength="8" placeholder="AMC" style="text-transform:uppercase;">
                   </div>
                   <div style="display:flex; align-items:center; padding-top:10px;">
                     <label style="display:flex; align-items:center; gap:8px; cursor:pointer; color:#f7eee1; font-size:13px;">

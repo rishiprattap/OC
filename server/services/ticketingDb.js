@@ -14,12 +14,15 @@ async function ensureTicketingSchema() {
   if (!pool) return;
   if (!ticketingSchemaPromise) {
     ticketingSchemaPromise = (async () => {
-      const migrationPath = path.join(__dirname, '..', 'migrations', '001_ticketing_schema.sql');
-      if (!fs.existsSync(migrationPath)) return;
-      const sql = fs.readFileSync(migrationPath, 'utf8').replace(/--[^\r\n]*/g, '');
-      const stmts = sql.split(';').map(s => s.trim()).filter(Boolean);
-      for (const stmt of stmts) {
-        await pool.query(stmt);
+      const migrationFiles = ['001_ticketing_schema.sql', '002_ticketing_upgrade.sql'];
+      for (const file of migrationFiles) {
+        const migrationPath = path.join(__dirname, '..', 'migrations', file);
+        if (!fs.existsSync(migrationPath)) continue;
+        const sql = fs.readFileSync(migrationPath, 'utf8').replace(/--[^\r\n]*/g, '');
+        const stmts = sql.split(';').map(s => s.trim()).filter(Boolean);
+        for (const stmt of stmts) {
+          await pool.query(stmt);
+        }
       }
       // Drop legacy cross-table FK if an earlier deployment created it with case-sensitive mismatch
       await pool.query(`ALTER TABLE event_ticket_configs DROP CONSTRAINT IF EXISTS event_ticket_configs_event_slug_fkey`).catch(() => {});
@@ -78,12 +81,40 @@ function generateBookingId() {
   return `OC-TKT-${crypto.randomBytes(4).toString('hex').toUpperCase()}`;
 }
 
-function generateTicketId() {
-  return `OC-PASS-${crypto.randomBytes(4).toString('hex').toUpperCase()}`;
-}
-
 function generateSecureToken(bytes = 32) {
   return crypto.randomBytes(bytes).toString('hex');
+}
+
+function hashToken(rawToken) {
+  return crypto.createHash('sha256').update(String(rawToken || '')).digest('hex');
+}
+
+function sanitizeTicketPrefix(rawPrefix, fallbackSlug = '') {
+  const clean = String(rawPrefix || '')
+    .toUpperCase()
+    .replace(/[^A-Z0-9]/g, '')
+    .slice(0, 8);
+  if (clean.length >= 2) return clean;
+
+  // Derive neat prefix from event slug initials if custom prefix omitted
+  const words = String(fallbackSlug || '')
+    .replace(/[^a-zA-Z0-9]+/g, ' ')
+    .trim()
+    .split(/\s+/)
+    .filter(w => w && !/^\d+$/.test(w));
+  if (words.length >= 2) {
+    const initials = words.map(w => w[0]).join('').toUpperCase().slice(0, 4);
+    if (initials.length >= 2) return initials;
+  } else if (words.length === 1 && words[0].length >= 2) {
+    return words[0].toUpperCase().slice(0, 3);
+  }
+  return 'OC';
+}
+
+function formatTicketSerial(prefix, seqNum) {
+  const cleanPrefix = sanitizeTicketPrefix(prefix);
+  const numStr = String(Math.max(1, parseInt(seqNum, 10) || 1)).padStart(3, '0');
+  return `${cleanPrefix}-${numStr}`;
 }
 
 function safeJsonParse(val, fallback) {
@@ -223,6 +254,8 @@ function formatTicketingConfigOutput(cfg, types = []) {
       manualVerificationEnabled: true,
       allowCoupleSecondAttendee: true,
       coupleSecondAttendeeRequired: false,
+      ticketPrefix: 'OC',
+      ticketCounter: 0,
       ticketTypes: [
         { typeKey: 'single', enabled: true, name: 'Single Pass', price: 499, availableQuantity: 100, soldQuantity: 0, remainingQuantity: 100, admitsCount: 1, description: '' },
         { typeKey: 'couple', enabled: true, name: 'Couple Pass', price: 899, availableQuantity: 50, soldQuantity: 0, remainingQuantity: 50, admitsCount: 2, description: '' }
@@ -272,6 +305,8 @@ function formatTicketingConfigOutput(cfg, types = []) {
     manualVerificationEnabled: Number(cfg.manual_verification_enabled) !== 0,
     allowCoupleSecondAttendee: Number(cfg.allow_couple_second_attendee) !== 0,
     coupleSecondAttendeeRequired: Number(cfg.couple_second_attendee_required) === 1,
+    ticketPrefix: sanitizeTicketPrefix(cfg.ticket_prefix, cfg.event_slug),
+    ticketCounter: Number(cfg.ticket_counter || 0),
     ticketTypes: mappedTypes,
     availability
   };
@@ -322,6 +357,9 @@ async function upsertEventTicketingConfig(eventSlug, input = {}) {
   const manualVerificationEnabled = input.manualVerificationEnabled !== false ? 1 : 0;
   const allowCoupleSecondAttendee = input.allowCoupleSecondAttendee !== false ? 1 : 0;
   const coupleSecondAttendeeRequired = input.coupleSecondAttendeeRequired ? 1 : 0;
+  const ticketPrefix = input.ticketPrefix !== undefined && String(input.ticketPrefix || '').trim()
+    ? sanitizeTicketPrefix(input.ticketPrefix, cleanSlug)
+    : sanitizeTicketPrefix('', cleanSlug);
 
   const incomingTypes = Array.isArray(input.ticketTypes) ? input.ticketTypes : [];
   const singleIn = incomingTypes.find(t => t.typeKey === 'single') || input.singlePass || {};
@@ -370,8 +408,8 @@ async function upsertEventTicketingConfig(eventSlug, input = {}) {
           event_slug, ticketing_enabled, total_capacity, sales_closed_manual,
           sales_open_at, sales_close_at, hosts_performers, upi_id, payee_name,
           payment_qr_url, payment_instructions, manual_verification_enabled,
-          allow_couple_second_attendee, couple_second_attendee_required, created_at, updated_at
-        ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16)
+          allow_couple_second_attendee, couple_second_attendee_required, ticket_prefix, ticket_counter, created_at, updated_at
+        ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,0,$16,$17)
         ON CONFLICT (event_slug) DO UPDATE SET
           ticketing_enabled = EXCLUDED.ticketing_enabled,
           total_capacity = EXCLUDED.total_capacity,
@@ -386,12 +424,14 @@ async function upsertEventTicketingConfig(eventSlug, input = {}) {
           manual_verification_enabled = EXCLUDED.manual_verification_enabled,
           allow_couple_second_attendee = EXCLUDED.allow_couple_second_attendee,
           couple_second_attendee_required = EXCLUDED.couple_second_attendee_required,
+          ticket_prefix = CASE WHEN $18 THEN EXCLUDED.ticket_prefix ELSE COALESCE(event_ticket_configs.ticket_prefix, EXCLUDED.ticket_prefix) END,
           updated_at = EXCLUDED.updated_at`,
         [
           cleanSlug, ticketingEnabled, totalCapacity, salesClosedManual,
           salesOpenAt, salesCloseAt, hostsPerformersJson, upiId, payeeName,
           paymentQrUrl, paymentInstructions, manualVerificationEnabled,
-          allowCoupleSecondAttendee, coupleSecondAttendeeRequired, now, now
+          allowCoupleSecondAttendee, coupleSecondAttendeeRequired, ticketPrefix, now, now,
+          Boolean(input.ticketPrefix !== undefined && String(input.ticketPrefix || '').trim())
         ]
       );
 
@@ -432,8 +472,12 @@ async function upsertEventTicketingConfig(eventSlug, input = {}) {
     store.eventTicketTypes = store.eventTicketTypes || [];
 
     const existingIdx = store.eventTicketConfigs.findIndex(c => String(c.event_slug).toLowerCase() === cleanSlug);
+    const existingCfg = existingIdx !== -1 ? store.eventTicketConfigs[existingIdx] : null;
+    const resolvedPrefix = (input.ticketPrefix !== undefined && String(input.ticketPrefix || '').trim())
+      ? ticketPrefix
+      : (existingCfg?.ticket_prefix || ticketPrefix);
     const cfgRecord = {
-      id: existingIdx !== -1 ? store.eventTicketConfigs[existingIdx].id : (store.eventTicketConfigs.reduce((m, c) => Math.max(m, c.id || 0), 0) + 1),
+      id: existingCfg ? existingCfg.id : (store.eventTicketConfigs.reduce((m, c) => Math.max(m, c.id || 0), 0) + 1),
       event_slug: cleanSlug,
       ticketing_enabled: ticketingEnabled,
       total_capacity: totalCapacity,
@@ -448,7 +492,9 @@ async function upsertEventTicketingConfig(eventSlug, input = {}) {
       manual_verification_enabled: manualVerificationEnabled,
       allow_couple_second_attendee: allowCoupleSecondAttendee,
       couple_second_attendee_required: coupleSecondAttendeeRequired,
-      created_at: existingIdx !== -1 ? store.eventTicketConfigs[existingIdx].created_at : now,
+      ticket_prefix: resolvedPrefix,
+      ticket_counter: Number(existingCfg?.ticket_counter || 0),
+      created_at: existingCfg ? existingCfg.created_at : now,
       updated_at: now
     };
 
@@ -482,7 +528,25 @@ async function upsertEventTicketingConfig(eventSlug, input = {}) {
   });
 }
 
-// ─── Booking Creation (Atomic, Server-Calculated Price & Inventory Guard) ──────
+// ─── Booking Creation & Pre-Payment Registration ──────────────────────────────
+
+function isApprovedStatus(paymentStatus, bookingStatus) {
+  const p = String(paymentStatus || '').toUpperCase();
+  const b = String(bookingStatus || '').toUpperCase();
+  return ['PAID', 'PAYMENT_APPROVED'].includes(p) || ['CONFIRMED', 'PAYMENT_APPROVED'].includes(b);
+}
+
+function isRejectedStatus(paymentStatus, bookingStatus) {
+  const p = String(paymentStatus || '').toUpperCase();
+  const b = String(bookingStatus || '').toUpperCase();
+  return ['REJECTED', 'PAYMENT_REJECTED'].includes(p) || ['REJECTED', 'PAYMENT_REJECTED'].includes(b);
+}
+
+function isUnderReviewStatus(paymentStatus, bookingStatus) {
+  const p = String(paymentStatus || '').toUpperCase();
+  const b = String(bookingStatus || '').toUpperCase();
+  return ['PAYMENT_UNDER_REVIEW', 'PENDING'].includes(p) || ['PAYMENT_UNDER_REVIEW', 'PENDING_VERIFICATION'].includes(b);
+}
 
 async function createTicketBooking(input) {
   await ensureTicketingSchema();
@@ -490,6 +554,8 @@ async function createTicketBooking(input) {
   const cleanEmail = String(input.customerEmail || '').trim().toLowerCase();
   const cleanPhone = String(input.customerPhone || '').replace(/\D/g, '');
   const cleanName = String(input.customerName || '').trim();
+  const cleanCity = String(input.city || '').trim();
+  const cleanInstagram = String(input.instagram || '').trim().replace(/^@+/, '');
   const ticketTypeKey = String(input.ticketTypeKey || '').trim().toLowerCase();
   const quantity = Math.max(1, parseInt(input.quantity, 10) || 1);
   const secondAttendeeName = input.secondAttendeeName ? String(input.secondAttendeeName).trim() : null;
@@ -501,7 +567,13 @@ async function createTicketBooking(input) {
     : [];
   const utrNumber = input.utrNumber ? String(input.utrNumber).trim().toUpperCase() : null;
   const idempotencyKey = input.idempotencyKey ? String(input.idempotencyKey).trim() : null;
-  const now = new Date().toISOString();
+  const awaitingPayment = Boolean(input.awaitingPayment);
+  const nowMs = Date.now();
+  const now = new Date(nowMs).toISOString();
+  const windowMinutes = Math.max(1, Number(input.paymentWindowMinutes || 30));
+  const paymentDeadline = awaitingPayment
+    ? new Date(nowMs + windowMinutes * 60 * 1000).toISOString()
+    : null;
 
   const runTx = async (ctx) => {
     // 1. Idempotency check
@@ -554,7 +626,7 @@ async function createTicketBooking(input) {
       throw err;
     }
 
-    // Duplicate UTR check (reject if used by another non-rejected booking)
+    // Duplicate UTR check (reject if used by another active/approved/review booking)
     if (utrNumber) {
       const dupUtr = await ctx.findActiveBookingByUtr(utrNumber);
       if (dupUtr) {
@@ -572,9 +644,9 @@ async function createTicketBooking(input) {
     const bookingId = generateBookingId();
     const statusToken = generateSecureToken(24);
 
-    // Check payment requirement
+    // Check payment requirement only for direct-with-proof booking path
     const manualVerif = Number(cfg.manual_verification_enabled) !== 0;
-    if (totalAmount > 0 && manualVerif) {
+    if (!awaitingPayment && totalAmount > 0 && manualVerif) {
       if (!utrNumber || utrNumber.length < 6) {
         const err = new Error('Please enter a valid UPI Transaction ID / UTR (minimum 6 characters).');
         err.status = 400;
@@ -591,6 +663,8 @@ async function createTicketBooking(input) {
       ? ['Just here for the experience']
       : (performerSelectionMode === 'all' ? ['All performers'] : selectedPerformers);
 
+    const initialStatus = awaitingPayment ? 'AWAITING_PAYMENT' : 'PAYMENT_UNDER_REVIEW';
+
     const bookingRow = await ctx.insertBooking({
       booking_id: bookingId,
       status_token: statusToken,
@@ -599,6 +673,8 @@ async function createTicketBooking(input) {
       customer_name: cleanName,
       customer_phone: cleanPhone,
       customer_email: cleanEmail,
+      city: cleanCity,
+      instagram: cleanInstagram,
       ticket_type_id: chosenType.id,
       ticket_type_key: chosenType.type_key,
       ticket_type_name: chosenType.name,
@@ -614,8 +690,12 @@ async function createTicketBooking(input) {
       payment_screenshot_ref: input.screenshotRef || null,
       payment_screenshot_mime: input.screenshotMime || null,
       payment_screenshot_name: input.screenshotName || null,
-      payment_status: 'PENDING',
-      booking_status: 'PENDING_VERIFICATION',
+      payment_status: initialStatus,
+      booking_status: initialStatus,
+      payment_deadline: paymentDeadline,
+      payment_submitted_at: input.screenshotRef ? now : null,
+      expired_at: null,
+      reminder_sent_at: null,
       idempotency_key: idempotencyKey,
       created_at: now,
       updated_at: now
@@ -650,7 +730,7 @@ async function createTicketBooking(input) {
         },
         async findActiveBookingByUtr(utr) {
           const r = await client.query(
-            `SELECT booking_id FROM ticket_bookings WHERE upper(utr_number) = $1 AND payment_status != 'REJECTED' LIMIT 1`,
+            `SELECT booking_id FROM ticket_bookings WHERE upper(utr_number) = $1 AND payment_status NOT IN ('REJECTED', 'PAYMENT_REJECTED', 'PAYMENT_EXPIRED') LIMIT 1`,
             [utr]
           );
           return r.rows[0] || null;
@@ -659,19 +739,23 @@ async function createTicketBooking(input) {
           const r = await client.query(
             `INSERT INTO ticket_bookings (
               booking_id, status_token, event_slug, user_id, customer_name, customer_phone, customer_email,
+              city, instagram,
               ticket_type_id, ticket_type_key, ticket_type_name, unit_price, quantity, total_amount,
               admits_count, second_attendee_name, performer_selection_mode, selected_performers_json,
               utr_number, amount_submitted, payment_screenshot_ref, payment_screenshot_mime, payment_screenshot_name,
-              payment_status, booking_status, idempotency_key, created_at, updated_at
+              payment_status, booking_status, payment_deadline, payment_submitted_at, expired_at, reminder_sent_at,
+              idempotency_key, created_at, updated_at
             ) VALUES (
-              $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27
+              $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28,$29,$30,$31,$32,$33
             ) RETURNING *`,
             [
               b.booking_id, b.status_token, b.event_slug, b.user_id, b.customer_name, b.customer_phone, b.customer_email,
+              b.city, b.instagram,
               b.ticket_type_id, b.ticket_type_key, b.ticket_type_name, b.unit_price, b.quantity, b.total_amount,
               b.admits_count, b.second_attendee_name, b.performer_selection_mode, b.selected_performers_json,
               b.utr_number, b.amount_submitted, b.payment_screenshot_ref, b.payment_screenshot_mime, b.payment_screenshot_name,
-              b.payment_status, b.booking_status, b.idempotency_key, b.created_at, b.updated_at
+              b.payment_status, b.booking_status, b.payment_deadline, b.payment_submitted_at, b.expired_at, b.reminder_sent_at,
+              b.idempotency_key, b.created_at, b.updated_at
             ]
           );
           return r.rows[0];
@@ -711,7 +795,9 @@ async function createTicketBooking(input) {
         return { cfg, types };
       },
       async findActiveBookingByUtr(utr) {
-        return store.ticketBookings.find(b => b.utr_number && String(b.utr_number).toUpperCase() === utr && b.payment_status !== 'REJECTED') || null;
+        return store.ticketBookings.find(
+          b => b.utr_number && String(b.utr_number).toUpperCase() === utr && !['REJECTED', 'PAYMENT_REJECTED', 'PAYMENT_EXPIRED'].includes(String(b.payment_status || '').toUpperCase())
+        ) || null;
       },
       async insertBooking(b) {
         const id = store.ticketBookings.reduce((m, x) => Math.max(m, x.id || 0), 0) + 1;
@@ -726,6 +812,337 @@ async function createTicketBooking(input) {
     });
     saveLocalStore();
     return res;
+  });
+}
+
+async function initiateTicketRegistration(input) {
+  return createTicketBooking({ ...input, awaitingPayment: true });
+}
+
+// ─── Submit Payment Screenshot for Pre-Created Registration ───────────────────
+
+async function submitRegistrationPaymentProof(statusToken, { utrNumber = null, screenshotRef, screenshotMime, screenshotName }) {
+  await ensureTicketingSchema();
+  const cleanToken = String(statusToken || '').trim();
+  const cleanUtr = utrNumber ? String(utrNumber).trim().toUpperCase() : null;
+  const nowMs = Date.now();
+  const now = new Date(nowMs).toISOString();
+
+  const applySubmit = async (ctx) => {
+    const booking = await ctx.lockByToken(cleanToken);
+    if (!booking) {
+      const err = new Error('Registration not found.');
+      err.status = 404;
+      throw err;
+    }
+
+    if (isApprovedStatus(booking.payment_status, booking.booking_status)) {
+      const err = new Error('Payment has already been approved for this registration.');
+      err.status = 409;
+      err.code = 'ALREADY_APPROVED';
+      throw err;
+    }
+
+    // Rejected + allow_resubmit=1 also uses upload cleanly if redirected to /payment/:token
+    const isAllowedResubmit = isRejectedStatus(booking.payment_status, booking.booking_status) && Number(booking.allow_resubmit) === 1;
+    if (isUnderReviewStatus(booking.payment_status, booking.booking_status) && booking.payment_screenshot_ref) {
+      const err = new Error('Payment screenshot has already been submitted and is currently under review.');
+      err.status = 409;
+      err.code = 'ALREADY_SUBMITTED';
+      throw err;
+    }
+
+    if (String(booking.payment_status || '').toUpperCase() === 'PAYMENT_EXPIRED') {
+      const err = new Error('Your 30-minute payment window has expired. Please contact the organizer to reopen this registration.');
+      err.status = 410;
+      err.code = 'PAYMENT_EXPIRED';
+      throw err;
+    }
+
+    if (
+      String(booking.payment_status || '').toUpperCase() === 'AWAITING_PAYMENT' &&
+      booking.payment_deadline &&
+      new Date(booking.payment_deadline).getTime() <= nowMs
+    ) {
+      await ctx.markExpired(booking.id, now);
+      const err = new Error('Your 30-minute payment window has expired. Please contact the organizer to reopen this registration.');
+      err.status = 410;
+      err.code = 'PAYMENT_EXPIRED';
+      throw err;
+    }
+
+    if (!['AWAITING_PAYMENT', 'PENDING'].includes(String(booking.payment_status || '').toUpperCase()) && !isAllowedResubmit) {
+      const err = new Error('Payment proof upload is not allowed for the current registration status.');
+      err.status = 403;
+      throw err;
+    }
+
+    if (cleanUtr) {
+      const dup = await ctx.findDuplicateUtr(cleanUtr, booking.id);
+      if (dup) {
+        const err = new Error('This UPI Transaction ID / UTR has already been submitted for another registration.');
+        err.status = 409;
+        err.code = 'DUPLICATE_UTR';
+        throw err;
+      }
+    }
+
+    return ctx.updateSubmitted(booking.id, {
+      utrNumber: cleanUtr || booking.utr_number || null,
+      screenshotRef,
+      screenshotMime,
+      screenshotName,
+      now
+    });
+  };
+
+  if (pool) {
+    const client = await pool.connect();
+    try {
+      await client.query('BEGIN');
+      const updated = await applySubmit({
+        async lockByToken(tok) {
+          const r = await client.query(`SELECT * FROM ticket_bookings WHERE status_token = $1 FOR UPDATE`, [tok]);
+          return r.rows[0] || null;
+        },
+        async markExpired(id, ts) {
+          await client.query(
+            `UPDATE ticket_bookings SET payment_status = 'PAYMENT_EXPIRED', booking_status = 'PAYMENT_EXPIRED', expired_at = COALESCE(expired_at, $1), updated_at = $1 WHERE id = $2`,
+            [ts, id]
+          );
+        },
+        async findDuplicateUtr(utr, selfId) {
+          const r = await client.query(
+            `SELECT booking_id FROM ticket_bookings WHERE upper(utr_number) = $1 AND id != $2 AND payment_status NOT IN ('REJECTED', 'PAYMENT_REJECTED', 'PAYMENT_EXPIRED') LIMIT 1`,
+            [utr, selfId]
+          );
+          return r.rows[0] || null;
+        },
+        async updateSubmitted(id, p) {
+          const r = await client.query(
+            `UPDATE ticket_bookings SET
+              utr_number = $1,
+              payment_screenshot_ref = $2,
+              payment_screenshot_mime = $3,
+              payment_screenshot_name = $4,
+              payment_status = 'PAYMENT_UNDER_REVIEW',
+              booking_status = 'PAYMENT_UNDER_REVIEW',
+              payment_submitted_at = $5,
+              rejection_reason = NULL,
+              allow_resubmit = 0,
+              updated_at = $5
+             WHERE id = $6 RETURNING *`,
+            [p.utrNumber, p.screenshotRef, p.screenshotMime, p.screenshotName, p.now, id]
+          );
+          return r.rows[0];
+        }
+      });
+      await client.query('COMMIT');
+      return updated;
+    } catch (err) {
+      // Commit markExpired if expired error was thrown after marking expired? Actually safe either way; rollback leaves cron to expire, OR commit expiration cleanly!
+      if (err.code === 'PAYMENT_EXPIRED') {
+        await client.query('COMMIT').catch(() => {});
+      } else {
+        await client.query('ROLLBACK').catch(() => {});
+      }
+      throw err;
+    } finally {
+      client.release();
+    }
+  }
+
+  return withLocalMutex(async () => {
+    const store = getLocalStore();
+    store.ticketBookings = store.ticketBookings || [];
+    const updated = await applySubmit({
+      async lockByToken(tok) {
+        return store.ticketBookings.find(b => b.status_token === tok) || null;
+      },
+      async markExpired(id, ts) {
+        const b = store.ticketBookings.find(x => x.id === id);
+        if (b) {
+          b.payment_status = 'PAYMENT_EXPIRED';
+          b.booking_status = 'PAYMENT_EXPIRED';
+          b.expired_at = b.expired_at || ts;
+          b.updated_at = ts;
+        }
+      },
+      async findDuplicateUtr(utr, selfId) {
+        return store.ticketBookings.find(
+          b => b.utr_number && String(b.utr_number).toUpperCase() === utr && b.id !== selfId && !['REJECTED', 'PAYMENT_REJECTED', 'PAYMENT_EXPIRED'].includes(String(b.payment_status || '').toUpperCase())
+        ) || null;
+      },
+      async updateSubmitted(id, p) {
+        const b = store.ticketBookings.find(x => x.id === id);
+        b.utr_number = p.utrNumber;
+        b.payment_screenshot_ref = p.screenshotRef;
+        b.payment_screenshot_mime = p.screenshotMime;
+        b.payment_screenshot_name = p.screenshotName;
+        b.payment_status = 'PAYMENT_UNDER_REVIEW';
+        b.booking_status = 'PAYMENT_UNDER_REVIEW';
+        b.payment_submitted_at = p.now;
+        b.rejection_reason = null;
+        b.allow_resubmit = 0;
+        b.updated_at = p.now;
+        return b;
+      }
+    });
+    saveLocalStore();
+    return updated;
+  });
+}
+
+// ─── 30-Minute Expiration & Single Reminder Processor ─────────────────────────
+
+async function processExpiredPaymentRegistrations({ sendReminderFn = null, nowOverride = null } = {}) {
+  await ensureTicketingSchema();
+  const nowIso = nowOverride ? new Date(nowOverride).toISOString() : new Date().toISOString();
+  let newlyExpired = [];
+
+  if (pool) {
+    const client = await pool.connect();
+    try {
+      await client.query('BEGIN');
+      // Atomic claim: expire & mark reminder_sent_at ONLY for AWAITING_PAYMENT rows past deadline with NO screenshot
+      const res = await client.query(
+        `UPDATE ticket_bookings
+         SET payment_status = 'PAYMENT_EXPIRED',
+             booking_status = 'PAYMENT_EXPIRED',
+             expired_at = COALESCE(expired_at, $1),
+             reminder_sent_at = COALESCE(reminder_sent_at, $1),
+             updated_at = $1
+         WHERE payment_status = 'AWAITING_PAYMENT'
+           AND (payment_screenshot_ref IS NULL OR payment_screenshot_ref = '')
+           AND payment_deadline IS NOT NULL
+           AND payment_deadline <= $1
+           AND reminder_sent_at IS NULL
+         RETURNING *`,
+        [nowIso]
+      );
+      newlyExpired = res.rows || [];
+      await client.query('COMMIT');
+    } catch (err) {
+      await client.query('ROLLBACK').catch(() => {});
+      throw err;
+    } finally {
+      client.release();
+    }
+  } else {
+    newlyExpired = await withLocalMutex(async () => {
+      const store = getLocalStore();
+      store.ticketBookings = store.ticketBookings || [];
+      const claimed = [];
+      for (const b of store.ticketBookings) {
+        if (
+          String(b.payment_status || '').toUpperCase() === 'AWAITING_PAYMENT' &&
+          !b.payment_screenshot_ref &&
+          b.payment_deadline &&
+          new Date(b.payment_deadline).getTime() <= new Date(nowIso).getTime() &&
+          !b.reminder_sent_at
+        ) {
+          b.payment_status = 'PAYMENT_EXPIRED';
+          b.booking_status = 'PAYMENT_EXPIRED';
+          b.expired_at = b.expired_at || nowIso;
+          b.reminder_sent_at = nowIso;
+          b.updated_at = nowIso;
+          claimed.push(b);
+        }
+      }
+      if (claimed.length > 0) saveLocalStore();
+      return claimed;
+    });
+  }
+
+  let remindersDispatched = 0;
+  if (sendReminderFn && newlyExpired.length > 0) {
+    for (const booking of newlyExpired) {
+      try {
+        await sendReminderFn(booking);
+        remindersDispatched++;
+      } catch (mailErr) {
+        console.warn('[TicketingDB] Reminder email failed (expired status preserved):', mailErr.message);
+        await updateBookingEmailTimestamps(booking.booking_id, {
+          last_email_error: mailErr.message
+        }).catch(() => {});
+      }
+    }
+  }
+
+  return {
+    expiredCount: newlyExpired.length,
+    remindersDispatched,
+    bookings: newlyExpired
+  };
+}
+
+// ─── Admin Reopen Expired Registration ────────────────────────────────────────
+
+async function reopenExpiredBooking(bookingId, { extensionMinutes = 30, adminEmail = 'admin' } = {}) {
+  await ensureTicketingSchema();
+  const cleanId = String(bookingId || '').trim().toUpperCase();
+  const nowMs = Date.now();
+  const now = new Date(nowMs).toISOString();
+  const newDeadline = new Date(nowMs + Math.max(5, Number(extensionMinutes || 30)) * 60 * 1000).toISOString();
+
+  if (pool) {
+    const client = await pool.connect();
+    try {
+      await client.query('BEGIN');
+      const r = await client.query(`SELECT * FROM ticket_bookings WHERE upper(booking_id) = $1 FOR UPDATE`, [cleanId]);
+      const booking = r.rows[0];
+      if (!booking) {
+        const err = new Error('Booking not found.');
+        err.status = 404;
+        throw err;
+      }
+      if (isApprovedStatus(booking.payment_status, booking.booking_status)) {
+        const err = new Error('Cannot reopen an already approved registration.');
+        err.status = 409;
+        throw err;
+      }
+      const upd = await client.query(
+        `UPDATE ticket_bookings SET
+          payment_status = 'AWAITING_PAYMENT',
+          booking_status = 'AWAITING_PAYMENT',
+          payment_deadline = $1,
+          expired_at = NULL,
+          reminder_sent_at = NULL,
+          updated_at = $2
+         WHERE upper(booking_id) = $3 RETURNING *`,
+        [newDeadline, now, cleanId]
+      );
+      await client.query('COMMIT');
+      return upd.rows[0];
+    } catch (err) {
+      await client.query('ROLLBACK').catch(() => {});
+      throw err;
+    } finally {
+      client.release();
+    }
+  }
+
+  return withLocalMutex(async () => {
+    const store = getLocalStore();
+    const booking = (store.ticketBookings || []).find(b => String(b.booking_id).toUpperCase() === cleanId);
+    if (!booking) {
+      const err = new Error('Booking not found.');
+      err.status = 404;
+      throw err;
+    }
+    if (isApprovedStatus(booking.payment_status, booking.booking_status)) {
+      const err = new Error('Cannot reopen an already approved registration.');
+      err.status = 409;
+      throw err;
+    }
+    booking.payment_status = 'AWAITING_PAYMENT';
+    booking.booking_status = 'AWAITING_PAYMENT';
+    booking.payment_deadline = newDeadline;
+    booking.expired_at = null;
+    booking.reminder_sent_at = null;
+    booking.updated_at = now;
+    saveLocalStore();
+    return booking;
   });
 }
 
@@ -744,8 +1161,23 @@ async function approveTicketBooking(bookingId, adminEmail = 'admin') {
       throw err;
     }
 
-    if (booking.payment_status === 'PAID' || booking.booking_status === 'CONFIRMED') {
+    if (isApprovedStatus(booking.payment_status, booking.booking_status)) {
       const err = new Error('Payment has already been approved and ticket already issued.');
+      err.status = 409;
+      err.code = 'ALREADY_APPROVED';
+      throw err;
+    }
+
+    if (String(booking.payment_status || '').toUpperCase() === 'PAYMENT_EXPIRED') {
+      const err = new Error('This registration has expired (PAYMENT_EXPIRED). Reopen it first before approving.');
+      err.status = 409;
+      err.code = 'PAYMENT_EXPIRED';
+      throw err;
+    }
+
+    const existingTickets = await ctx.findExistingTicketsForBooking(cleanBookingId);
+    if (existingTickets && existingTickets.length > 0) {
+      const err = new Error('Tickets have already been issued for this booking.');
       err.status = 409;
       err.code = 'ALREADY_APPROVED';
       throw err;
@@ -758,6 +1190,14 @@ async function approveTicketBooking(bookingId, adminEmail = 'admin') {
       throw err;
     }
 
+    const manualVerif = Number(cfg.manual_verification_enabled) !== 0;
+    if (Number(booking.total_amount || 0) > 0 && manualVerif && !booking.payment_screenshot_ref) {
+      const err = new Error('Cannot approve: participant has not uploaded a payment screenshot yet.');
+      err.status = 400;
+      err.code = 'NO_SCREENSHOT';
+      throw err;
+    }
+
     const ticketType = types.find(t => t.type_key === booking.ticket_type_key);
     if (!ticketType) {
       const err = new Error('Ticket type configuration not found.');
@@ -765,7 +1205,7 @@ async function approveTicketBooking(bookingId, adminEmail = 'admin') {
       throw err;
     }
 
-    const qty = Number(booking.quantity || 1);
+    const qty = Math.max(1, Number(booking.quantity || 1));
     const totalCapacity = Number(cfg.total_capacity || 0);
     const currentTotalSold = types.reduce((sum, t) => sum + Number(t.sold_quantity || 0), 0);
 
@@ -788,46 +1228,61 @@ async function approveTicketBooking(bookingId, adminEmail = 'admin') {
     // Deduct inventory atomically
     await ctx.incrementSoldQuantity(ticketType.id, qty, now);
 
-    // Update booking status
+    // Atomically advance per-event monotonic ticket serial counter by qty
+    const { newCounter, prefix } = await ctx.allocateSerialRange(String(booking.event_slug).toLowerCase(), qty, cfg.ticket_prefix, now);
+    const startSeq = newCounter - qty + 1;
+
+    // Update booking status to PAYMENT_APPROVED
     const updatedBooking = await ctx.markBookingApproved(cleanBookingId, adminEmail, now);
 
-    // Generate unique ticket & unguessable validation token
-    const ticketId = generateTicketId();
-    const validationToken = generateSecureToken(32);
+    // Issue 1 sequential ticket + unique hashed QR token per ticket purchased
+    const issuedTickets = [];
+    for (let i = 0; i < qty; i++) {
+      const seqNum = startSeq + i;
+      const ticketId = formatTicketSerial(prefix, seqNum);
+      const validationToken = generateSecureToken(32);
+      const tokenHash = hashToken(validationToken);
 
-    const issuedTicket = await ctx.insertIssuedTicket({
-      ticket_id: ticketId,
-      booking_id: cleanBookingId,
-      validation_token: validationToken,
-      event_slug: booking.event_slug,
-      customer_name: booking.customer_name,
-      second_attendee_name: booking.second_attendee_name || null,
-      ticket_type_key: booking.ticket_type_key,
-      ticket_type_name: booking.ticket_type_name,
-      quantity: qty,
-      admits_count: Number(booking.admits_count || (booking.ticket_type_key === 'couple' ? 2 : 1)),
-      status: 'VALID',
-      created_at: now,
-      updated_at: now
-    });
+      const issuedTicket = await ctx.insertIssuedTicket({
+        ticket_id: ticketId,
+        booking_id: cleanBookingId,
+        validation_token: validationToken,
+        token_hash: tokenHash,
+        serial_number: seqNum,
+        ticket_index: i + 1,
+        event_slug: booking.event_slug,
+        customer_name: booking.customer_name,
+        second_attendee_name: booking.second_attendee_name || null,
+        ticket_type_key: booking.ticket_type_key,
+        ticket_type_name: booking.ticket_type_name,
+        quantity: 1,
+        admits_count: Number(booking.admits_count || (booking.ticket_type_key === 'couple' ? 2 : 1)),
+        status: 'VALID',
+        created_at: now,
+        updated_at: now
+      });
 
-    await ctx.insertValidationLog({
-      ticket_id: ticketId,
-      booking_id: cleanBookingId,
-      event_slug: booking.event_slug,
-      action: 'ISSUED',
-      result_status: 'VALID',
-      actor: adminEmail,
-      notes: `Approved payment UTR ${booking.utr_number || 'N/A'}`,
-      created_at: now
-    });
+      await ctx.insertValidationLog({
+        ticket_id: ticketId,
+        booking_id: cleanBookingId,
+        event_slug: booking.event_slug,
+        action: 'ISSUED',
+        result_status: 'VALID',
+        actor: adminEmail,
+        notes: `Approved payment UTR ${booking.utr_number || 'N/A'}`,
+        created_at: now
+      });
+
+      issuedTickets.push(issuedTicket);
+    }
 
     const newTotalSold = currentTotalSold + qty;
     const capacityReached = totalCapacity > 0 && newTotalSold >= totalCapacity;
 
     return {
       booking: updatedBooking,
-      ticket: issuedTicket,
+      ticket: issuedTickets[0],
+      tickets: issuedTickets,
       capacityReached
     };
   };
@@ -841,6 +1296,10 @@ async function approveTicketBooking(bookingId, adminEmail = 'admin') {
           const r = await client.query(`SELECT * FROM ticket_bookings WHERE upper(booking_id) = $1 FOR UPDATE`, [bId]);
           return r.rows[0] || null;
         },
+        async findExistingTicketsForBooking(bId) {
+          const r = await client.query(`SELECT id FROM issued_tickets WHERE upper(booking_id) = $1 LIMIT 1`, [bId]);
+          return r.rows || [];
+        },
         async lockTicketingState(slug) {
           const cfgR = await client.query(`SELECT * FROM event_ticket_configs WHERE lower(event_slug) = $1 FOR UPDATE`, [slug]);
           const tR = await client.query(`SELECT * FROM event_ticket_types WHERE lower(event_slug) = $1 ORDER BY display_order ASC FOR UPDATE`, [slug]);
@@ -852,11 +1311,31 @@ async function approveTicketBooking(bookingId, adminEmail = 'admin') {
             [qty, ts, typeId]
           );
         },
+        async allocateSerialRange(slug, qty, existingPrefix, ts) {
+          const maxR = await client.query(
+            `SELECT COALESCE(MAX(serial_number), 0) as max_seq FROM issued_tickets WHERE lower(event_slug) = $1`,
+            [slug]
+          );
+          const maxIssued = Number(maxR.rows[0]?.max_seq || 0);
+          const r = await client.query(
+            `UPDATE event_ticket_configs
+             SET ticket_counter = GREATEST(COALESCE(ticket_counter, 0), $1) + $2,
+                 updated_at = $3
+             WHERE lower(event_slug) = $4
+             RETURNING ticket_counter, ticket_prefix`,
+            [maxIssued, qty, ts, slug]
+          );
+          const row = r.rows[0] || {};
+          return {
+            newCounter: Number(row.ticket_counter || qty),
+            prefix: sanitizeTicketPrefix(row.ticket_prefix || existingPrefix, slug)
+          };
+        },
         async markBookingApproved(bId, actor, ts) {
           const r = await client.query(
             `UPDATE ticket_bookings SET
-              payment_status = 'PAID',
-              booking_status = 'CONFIRMED',
+              payment_status = 'PAYMENT_APPROVED',
+              booking_status = 'PAYMENT_APPROVED',
               approved_at = $1,
               approved_by = $2,
               rejection_reason = NULL,
@@ -870,11 +1349,13 @@ async function approveTicketBooking(bookingId, adminEmail = 'admin') {
         async insertIssuedTicket(t) {
           const r = await client.query(
             `INSERT INTO issued_tickets (
-              ticket_id, booking_id, validation_token, event_slug, customer_name, second_attendee_name,
+              ticket_id, booking_id, validation_token, token_hash, serial_number, ticket_index,
+              event_slug, customer_name, second_attendee_name,
               ticket_type_key, ticket_type_name, quantity, admits_count, status, created_at, updated_at
-            ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13) RETURNING *`,
+            ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16) RETURNING *`,
             [
-              t.ticket_id, t.booking_id, t.validation_token, t.event_slug, t.customer_name, t.second_attendee_name,
+              t.ticket_id, t.booking_id, t.validation_token, t.token_hash, t.serial_number, t.ticket_index,
+              t.event_slug, t.customer_name, t.second_attendee_name,
               t.ticket_type_key, t.ticket_type_name, t.quantity, t.admits_count, t.status, t.created_at, t.updated_at
             ]
           );
@@ -910,6 +1391,9 @@ async function approveTicketBooking(bookingId, adminEmail = 'admin') {
       async lockBooking(bId) {
         return store.ticketBookings.find(b => String(b.booking_id).toUpperCase() === bId) || null;
       },
+      async findExistingTicketsForBooking(bId) {
+        return store.issuedTickets.filter(x => String(x.booking_id).toUpperCase() === bId);
+      },
       async lockTicketingState(slug) {
         const cfg = store.eventTicketConfigs.find(c => String(c.event_slug).toLowerCase() === slug) || null;
         const types = store.eventTicketTypes.filter(t => String(t.event_slug).toLowerCase() === slug);
@@ -922,10 +1406,26 @@ async function approveTicketBooking(bookingId, adminEmail = 'admin') {
           tt.updated_at = ts;
         }
       },
+      async allocateSerialRange(slug, qty, existingPrefix, ts) {
+        const cfg = store.eventTicketConfigs.find(c => String(c.event_slug).toLowerCase() === slug);
+        const maxIssued = store.issuedTickets
+          .filter(x => String(x.event_slug).toLowerCase() === slug)
+          .reduce((m, x) => Math.max(m, Number(x.serial_number || 0)), 0);
+        const baseCounter = Math.max(Number(cfg?.ticket_counter || 0), maxIssued);
+        const nextCounter = baseCounter + qty;
+        if (cfg) {
+          cfg.ticket_counter = nextCounter;
+          cfg.updated_at = ts;
+        }
+        return {
+          newCounter: nextCounter,
+          prefix: sanitizeTicketPrefix(cfg?.ticket_prefix || existingPrefix, slug)
+        };
+      },
       async markBookingApproved(bId, actor, ts) {
         const b = store.ticketBookings.find(x => String(x.booking_id).toUpperCase() === bId);
-        b.payment_status = 'PAID';
-        b.booking_status = 'CONFIRMED';
+        b.payment_status = 'PAYMENT_APPROVED';
+        b.booking_status = 'PAYMENT_APPROVED';
         b.approved_at = ts;
         b.approved_by = actor;
         b.rejection_reason = null;
@@ -934,11 +1434,6 @@ async function approveTicketBooking(bookingId, adminEmail = 'admin') {
         return b;
       },
       async insertIssuedTicket(t) {
-        if (store.issuedTickets.some(x => String(x.booking_id).toUpperCase() === String(t.booking_id).toUpperCase())) {
-          const err = new Error('Duplicate ticket prevented.');
-          err.status = 409;
-          throw err;
-        }
         const id = store.issuedTickets.reduce((m, x) => Math.max(m, x.id || 0), 0) + 1;
         const row = { id, ...t };
         store.issuedTickets.push(row);
@@ -973,15 +1468,15 @@ async function rejectTicketBooking(bookingId, { reason = '', allowResubmit = fal
         err.status = 404;
         throw err;
       }
-      if (booking.payment_status === 'PAID' || booking.booking_status === 'CONFIRMED') {
+      if (isApprovedStatus(booking.payment_status, booking.booking_status)) {
         const err = new Error('Cannot reject an already approved and ticketed booking.');
         err.status = 409;
         throw err;
       }
       const upd = await client.query(
         `UPDATE ticket_bookings SET
-          payment_status = 'REJECTED',
-          booking_status = 'REJECTED',
+          payment_status = 'PAYMENT_REJECTED',
+          booking_status = 'PAYMENT_REJECTED',
           rejection_reason = $1,
           allow_resubmit = $2,
           rejected_at = $3,
@@ -1009,13 +1504,13 @@ async function rejectTicketBooking(bookingId, { reason = '', allowResubmit = fal
       err.status = 404;
       throw err;
     }
-    if (booking.payment_status === 'PAID' || booking.booking_status === 'CONFIRMED') {
+    if (isApprovedStatus(booking.payment_status, booking.booking_status)) {
       const err = new Error('Cannot reject an already approved and ticketed booking.');
       err.status = 409;
       throw err;
     }
-    booking.payment_status = 'REJECTED';
-    booking.booking_status = 'REJECTED';
+    booking.payment_status = 'PAYMENT_REJECTED';
+    booking.booking_status = 'PAYMENT_REJECTED';
     booking.rejection_reason = reason.trim();
     booking.allow_resubmit = allowInt;
     booking.rejected_at = now;
@@ -1028,10 +1523,10 @@ async function rejectTicketBooking(bookingId, { reason = '', allowResubmit = fal
 
 // ─── Resubmit Payment Proof ───────────────────────────────────────────────────
 
-async function resubmitBookingProof(statusToken, { utrNumber, screenshotRef, screenshotMime, screenshotName }) {
+async function resubmitBookingProof(statusToken, { utrNumber = null, screenshotRef, screenshotMime, screenshotName }) {
   await ensureTicketingSchema();
   const cleanToken = String(statusToken || '').trim();
-  const cleanUtr = String(utrNumber || '').trim().toUpperCase();
+  const cleanUtr = utrNumber ? String(utrNumber).trim().toUpperCase() : null;
   const now = new Date().toISOString();
 
   if (pool) {
@@ -1045,19 +1540,21 @@ async function resubmitBookingProof(statusToken, { utrNumber, screenshotRef, scr
         err.status = 404;
         throw err;
       }
-      if (booking.payment_status !== 'REJECTED' || Number(booking.allow_resubmit) !== 1) {
+      if (!isRejectedStatus(booking.payment_status, booking.booking_status) || Number(booking.allow_resubmit) !== 1) {
         const err = new Error('Payment proof resubmission is not enabled for this booking.');
         err.status = 403;
         throw err;
       }
-      const dup = await client.query(
-        `SELECT booking_id FROM ticket_bookings WHERE upper(utr_number) = $1 AND upper(booking_id) != $2 AND payment_status != 'REJECTED' LIMIT 1`,
-        [cleanUtr, booking.booking_id]
-      );
-      if (dup.rows[0]) {
-        const err = new Error('This UTR has already been used for another booking.');
-        err.status = 409;
-        throw err;
+      if (cleanUtr) {
+        const dup = await client.query(
+          `SELECT booking_id FROM ticket_bookings WHERE upper(utr_number) = $1 AND upper(booking_id) != $2 AND payment_status NOT IN ('REJECTED', 'PAYMENT_REJECTED', 'PAYMENT_EXPIRED') LIMIT 1`,
+          [cleanUtr, booking.booking_id]
+        );
+        if (dup.rows[0]) {
+          const err = new Error('This UTR has already been used for another booking.');
+          err.status = 409;
+          throw err;
+        }
       }
       const upd = await client.query(
         `UPDATE ticket_bookings SET
@@ -1065,13 +1562,14 @@ async function resubmitBookingProof(statusToken, { utrNumber, screenshotRef, scr
           payment_screenshot_ref = $2,
           payment_screenshot_mime = $3,
           payment_screenshot_name = $4,
-          payment_status = 'PENDING',
-          booking_status = 'PENDING_VERIFICATION',
+          payment_status = 'PAYMENT_UNDER_REVIEW',
+          booking_status = 'PAYMENT_UNDER_REVIEW',
+          payment_submitted_at = $5,
           rejection_reason = NULL,
           allow_resubmit = 0,
           updated_at = $5
          WHERE id = $6 RETURNING *`,
-        [cleanUtr, screenshotRef, screenshotMime, screenshotName, now, booking.id]
+        [cleanUtr || booking.utr_number || null, screenshotRef, screenshotMime, screenshotName, now, booking.id]
       );
       await client.query('COMMIT');
       return upd.rows[0];
@@ -1092,23 +1590,26 @@ async function resubmitBookingProof(statusToken, { utrNumber, screenshotRef, scr
       err.status = 404;
       throw err;
     }
-    if (booking.payment_status !== 'REJECTED' || Number(booking.allow_resubmit) !== 1) {
+    if (!isRejectedStatus(booking.payment_status, booking.booking_status) || Number(booking.allow_resubmit) !== 1) {
       const err = new Error('Payment proof resubmission is not enabled for this booking.');
       err.status = 403;
       throw err;
     }
-    const dup = store.ticketBookings.find(b => b.utr_number && String(b.utr_number).toUpperCase() === cleanUtr && b.booking_id !== booking.booking_id && b.payment_status !== 'REJECTED');
-    if (dup) {
-      const err = new Error('This UTR has already been used for another booking.');
-      err.status = 409;
-      throw err;
+    if (cleanUtr) {
+      const dup = store.ticketBookings.find(b => b.utr_number && String(b.utr_number).toUpperCase() === cleanUtr && b.booking_id !== booking.booking_id && !isRejectedStatus(b.payment_status, b.booking_status));
+      if (dup) {
+        const err = new Error('This UTR has already been used for another booking.');
+        err.status = 409;
+        throw err;
+      }
     }
-    booking.utr_number = cleanUtr;
+    booking.utr_number = cleanUtr || booking.utr_number || null;
     booking.payment_screenshot_ref = screenshotRef;
     booking.payment_screenshot_mime = screenshotMime;
     booking.payment_screenshot_name = screenshotName;
-    booking.payment_status = 'PENDING';
-    booking.booking_status = 'PENDING_VERIFICATION';
+    booking.payment_status = 'PAYMENT_UNDER_REVIEW';
+    booking.booking_status = 'PAYMENT_UNDER_REVIEW';
+    booking.payment_submitted_at = now;
     booking.rejection_reason = null;
     booking.allow_resubmit = 0;
     booking.updated_at = now;
@@ -1129,7 +1630,7 @@ async function updateBookingEmailTimestamps(bookingId, fields = {}) {
     const vals = [];
     let idx = 1;
     for (const [col, val] of Object.entries(fields)) {
-      if (['booking_email_sent_at', 'approval_email_sent_at', 'rejection_email_sent_at', 'ticket_email_sent_at', 'resubmit_email_sent_at', 'last_email_error'].includes(col)) {
+      if (['booking_email_sent_at', 'approval_email_sent_at', 'rejection_email_sent_at', 'ticket_email_sent_at', 'resubmit_email_sent_at', 'reminder_sent_at', 'last_email_error'].includes(col)) {
         sets.push(`${col} = $${idx++}`);
         vals.push(val);
       }
@@ -1160,15 +1661,21 @@ async function getBookingByStatusToken(token) {
     const r = await pool.query(`SELECT * FROM ticket_bookings WHERE status_token = $1 LIMIT 1`, [cleanToken]);
     const booking = r.rows[0];
     if (!booking) return null;
-    const tR = await pool.query(`SELECT * FROM issued_tickets WHERE booking_id = $1 LIMIT 1`, [booking.booking_id]);
-    return { booking, ticket: tR.rows[0] || null };
+    const tR = await pool.query(
+      `SELECT * FROM issued_tickets WHERE booking_id = $1 ORDER BY COALESCE(ticket_index, 1) ASC, id ASC`,
+      [booking.booking_id]
+    );
+    const tickets = tR.rows || [];
+    return { booking, ticket: tickets[0] || null, tickets };
   }
 
   const store = getLocalStore();
   const booking = (store.ticketBookings || []).find(b => b.status_token === cleanToken) || null;
   if (!booking) return null;
-  const ticket = (store.issuedTickets || []).find(t => t.booking_id === booking.booking_id) || null;
-  return { booking, ticket };
+  const tickets = (store.issuedTickets || [])
+    .filter(t => t.booking_id === booking.booking_id)
+    .sort((a, b) => (Number(a.ticket_index || 1) - Number(b.ticket_index || 1)) || ((a.id || 0) - (b.id || 0)));
+  return { booking, ticket: tickets[0] || null, tickets };
 }
 
 async function getBookingByIdAdmin(bookingId) {
@@ -1180,15 +1687,21 @@ async function getBookingByIdAdmin(bookingId) {
     const r = await pool.query(`SELECT * FROM ticket_bookings WHERE upper(booking_id) = $1 LIMIT 1`, [cleanId]);
     const booking = r.rows[0];
     if (!booking) return null;
-    const tR = await pool.query(`SELECT * FROM issued_tickets WHERE upper(booking_id) = $1 LIMIT 1`, [cleanId]);
-    return { booking, ticket: tR.rows[0] || null };
+    const tR = await pool.query(
+      `SELECT * FROM issued_tickets WHERE upper(booking_id) = $1 ORDER BY COALESCE(ticket_index, 1) ASC, id ASC`,
+      [cleanId]
+    );
+    const tickets = tR.rows || [];
+    return { booking, ticket: tickets[0] || null, tickets };
   }
 
   const store = getLocalStore();
   const booking = (store.ticketBookings || []).find(b => String(b.booking_id).toUpperCase() === cleanId) || null;
   if (!booking) return null;
-  const ticket = (store.issuedTickets || []).find(t => String(t.booking_id).toUpperCase() === cleanId) || null;
-  return { booking, ticket };
+  const tickets = (store.issuedTickets || [])
+    .filter(t => String(t.booking_id).toUpperCase() === cleanId)
+    .sort((a, b) => (Number(a.ticket_index || 1) - Number(b.ticket_index || 1)) || ((a.id || 0) - (b.id || 0)));
+  return { booking, ticket: tickets[0] || null, tickets };
 }
 
 async function listBookingsAdmin(filters = {}) {
@@ -1233,7 +1746,15 @@ async function listBookingsAdmin(filters = {}) {
     types = store.eventTicketTypes || [];
   }
 
-  const ticketByBooking = new Map(allTickets.map(t => [String(t.booking_id).toUpperCase(), t]));
+  const ticketsByBooking = new Map();
+  for (const t of allTickets) {
+    const key = String(t.booking_id).toUpperCase();
+    if (!ticketsByBooking.has(key)) ticketsByBooking.set(key, []);
+    ticketsByBooking.get(key).push(t);
+  }
+  for (const list of ticketsByBooking.values()) {
+    list.sort((a, b) => (Number(a.ticket_index || 1) - Number(b.ticket_index || 1)) || ((a.id || 0) - (b.id || 0)));
+  }
 
   // Scope bookings to event if eventSlug specified (used for overview stats & table)
   const eventScopedBookings = cleanEvent && cleanEvent !== 'all'
@@ -1242,28 +1763,37 @@ async function listBookingsAdmin(filters = {}) {
 
   // Overview stats calculated from actual DB records for the selected event scope
   let totalBookings = 0;
+  let awaitingPayments = 0;
+  let paymentsUnderReview = 0;
   let approvedBookings = 0;
-  let pendingVerification = 0;
   let rejectedBookings = 0;
+  let expiredRegistrations = 0;
+  let totalTicketsIssued = 0;
   let totalConfirmedRevenue = 0;
   let singlePassesSold = 0;
   let couplePassesSold = 0;
 
   for (const b of eventScopedBookings) {
     totalBookings++;
-    const pStat = String(b.payment_status || 'PENDING').toUpperCase();
-    const bStat = String(b.booking_status || 'PENDING_VERIFICATION').toUpperCase();
+    const pStat = String(b.payment_status || 'AWAITING_PAYMENT').toUpperCase();
+    const bStat = String(b.booking_status || pStat).toUpperCase();
     const qty = Number(b.quantity || 1);
+    const bTickets = ticketsByBooking.get(String(b.booking_id).toUpperCase()) || [];
 
-    if (pStat === 'PAID' || bStat === 'CONFIRMED') {
+    if (isApprovedStatus(pStat, bStat)) {
       approvedBookings++;
       totalConfirmedRevenue += Number(b.total_amount || 0);
+      totalTicketsIssued += bTickets.length > 0 ? bTickets.length : qty;
       if (b.ticket_type_key === 'couple') couplePassesSold += qty;
       else singlePassesSold += qty;
-    } else if (pStat === 'REJECTED' || bStat === 'REJECTED') {
+    } else if (isRejectedStatus(pStat, bStat)) {
       rejectedBookings++;
+    } else if (pStat === 'PAYMENT_EXPIRED' || bStat === 'PAYMENT_EXPIRED' || pStat === 'EXPIRED') {
+      expiredRegistrations++;
+    } else if (pStat === 'AWAITING_PAYMENT' || bStat === 'AWAITING_PAYMENT') {
+      awaitingPayments++;
     } else {
-      pendingVerification++;
+      paymentsUnderReview++;
     }
   }
 
@@ -1279,13 +1809,25 @@ async function listBookingsAdmin(filters = {}) {
     remainingInventory += avail.remainingInventory;
   }
 
-  // Apply table filters
+  // Apply table filters (supports both canonical new statuses and legacy aliases)
   const filtered = eventScopedBookings.filter(b => {
     if (cleanType && cleanType !== 'all' && String(b.ticket_type_key).toLowerCase() !== cleanType) {
       return false;
     }
-    if (cleanPayStatus && cleanPayStatus !== 'ALL' && String(b.payment_status || 'PENDING').toUpperCase() !== cleanPayStatus) {
-      return false;
+    if (cleanPayStatus && cleanPayStatus !== 'ALL') {
+      const pStat = String(b.payment_status || '').toUpperCase();
+      const bStat = String(b.booking_status || '').toUpperCase();
+      if (cleanPayStatus === 'PAYMENT_APPROVED' || cleanPayStatus === 'PAID' || cleanPayStatus === 'APPROVED') {
+        if (!isApprovedStatus(pStat, bStat)) return false;
+      } else if (cleanPayStatus === 'PAYMENT_REJECTED' || cleanPayStatus === 'REJECTED') {
+        if (!isRejectedStatus(pStat, bStat)) return false;
+      } else if (cleanPayStatus === 'PAYMENT_UNDER_REVIEW' || cleanPayStatus === 'PENDING') {
+        if (!isUnderReviewStatus(pStat, bStat)) return false;
+      } else if (cleanPayStatus === 'PAYMENT_EXPIRED' || cleanPayStatus === 'EXPIRED') {
+        if (pStat !== 'PAYMENT_EXPIRED' && bStat !== 'PAYMENT_EXPIRED') return false;
+      } else if (pStat !== cleanPayStatus && bStat !== cleanPayStatus) {
+        return false;
+      }
     }
     if (dateFrom) {
       const fromTs = new Date(dateFrom).getTime();
@@ -1295,52 +1837,66 @@ async function listBookingsAdmin(filters = {}) {
     if (dateTo) {
       const toDate = new Date(dateTo);
       if (!isNaN(toDate.getTime())) {
-        // Include entire end date if YYYY-MM-DD
         if (dateTo.length === 10) toDate.setUTCHours(23, 59, 59, 999);
         if (new Date(b.created_at).getTime() > toDate.getTime()) return false;
       }
     }
     if (cleanSearch) {
       const performers = safeJsonParse(b.selected_performers_json, []).join(' ').toLowerCase();
+      const bTickets = ticketsByBooking.get(String(b.booking_id).toUpperCase()) || [];
+      const serials = bTickets.map(t => t.ticket_id).join(' ').toLowerCase();
       const matches =
         String(b.booking_id || '').toLowerCase().includes(cleanSearch) ||
         String(b.customer_name || '').toLowerCase().includes(cleanSearch) ||
         String(b.customer_phone || '').toLowerCase().includes(cleanSearch) ||
         String(b.customer_email || '').toLowerCase().includes(cleanSearch) ||
+        String(b.city || '').toLowerCase().includes(cleanSearch) ||
+        String(b.instagram || '').toLowerCase().includes(cleanSearch) ||
         String(b.utr_number || '').toLowerCase().includes(cleanSearch) ||
+        serials.includes(cleanSearch) ||
         performers.includes(cleanSearch);
       if (!matches) return false;
     }
     return true;
   });
 
+  const enrichRow = (b) => {
+    const bTickets = ticketsByBooking.get(String(b.booking_id).toUpperCase()) || [];
+    return {
+      ...b,
+      selectedPerformers: safeJsonParse(b.selected_performers_json, []),
+      issuedTicket: bTickets[0] || null,
+      issuedTickets: bTickets,
+      ticketSerialNumbers: bTickets.map(t => t.ticket_id)
+    };
+  };
+
   const total = filtered.length;
   const totalPages = Math.max(1, Math.ceil(total / limitNum));
   const safePage = Math.min(pageNum, totalPages);
   const start = (safePage - 1) * limitNum;
-  const paged = filtered.slice(start, start + limitNum).map(b => ({
-    ...b,
-    selectedPerformers: safeJsonParse(b.selected_performers_json, []),
-    issuedTicket: ticketByBooking.get(String(b.booking_id).toUpperCase()) || null
-  }));
+  const paged = filtered.slice(start, start + limitNum).map(enrichRow);
 
   return {
     stats: {
       totalBookings,
+      totalRegistrations: totalBookings,
+      awaitingPayments,
+      paymentsUnderReview,
+      pendingVerification: paymentsUnderReview,
       approvedBookings,
-      pendingVerification,
+      approvedPayments: approvedBookings,
       rejectedBookings,
+      rejectedPayments: rejectedBookings,
+      expiredRegistrations,
+      totalTicketsIssued,
       totalConfirmedRevenue,
       singlePassesSold,
       couplePassesSold,
       remainingInventory
     },
     bookings: paged,
-    allFiltered: filtered.map(b => ({
-      ...b,
-      selectedPerformers: safeJsonParse(b.selected_performers_json, []),
-      issuedTicket: ticketByBooking.get(String(b.booking_id).toUpperCase()) || null
-    })),
+    allFiltered: filtered.map(enrichRow),
     pagination: {
       page: safePage,
       limit: limitNum,
@@ -1357,13 +1913,20 @@ async function verifyTicketToken(validationToken) {
   const cleanToken = String(validationToken || '').trim();
   if (!cleanToken) return null;
 
+  const tokenHash = hashToken(cleanToken);
   const now = new Date().toISOString();
   let ticket = null;
+  let booking = null;
 
   if (pool) {
-    const r = await pool.query(`SELECT * FROM issued_tickets WHERE validation_token = $1 LIMIT 1`, [cleanToken]);
+    const r = await pool.query(
+      `SELECT * FROM issued_tickets WHERE token_hash = $1 OR validation_token = $2 LIMIT 1`,
+      [tokenHash, cleanToken]
+    );
     ticket = r.rows[0] || null;
     if (ticket) {
+      const bR = await pool.query(`SELECT booking_id, payment_status, booking_status, city FROM ticket_bookings WHERE booking_id = $1 LIMIT 1`, [ticket.booking_id]);
+      booking = bR.rows[0] || null;
       await pool.query(
         `INSERT INTO ticket_validation_logs (ticket_id, booking_id, event_slug, action, result_status, actor, notes, created_at)
          VALUES ($1,$2,$3,$4,$5,$6,$7,$8)`,
@@ -1372,8 +1935,11 @@ async function verifyTicketToken(validationToken) {
     }
   } else {
     const store = getLocalStore();
-    ticket = (store.issuedTickets || []).find(t => t.validation_token === cleanToken) || null;
+    ticket = (store.issuedTickets || []).find(
+      t => (t.token_hash && t.token_hash === tokenHash) || t.validation_token === cleanToken
+    ) || null;
     if (ticket) {
+      booking = (store.ticketBookings || []).find(b => b.booking_id === ticket.booking_id) || null;
       store.ticketValidationLogs = store.ticketValidationLogs || [];
       const id = store.ticketValidationLogs.reduce((m, x) => Math.max(m, x.id || 0), 0) + 1;
       store.ticketValidationLogs.push({
@@ -1391,19 +1957,28 @@ async function verifyTicketToken(validationToken) {
     }
   }
 
-  return ticket;
+  if (!ticket) return null;
+  if (booking && !isApprovedStatus(booking.payment_status, booking.booking_status)) {
+    // Unapproved booking cannot validate as entry pass
+    return { ...ticket, status: 'UNAPPROVED', _booking: booking };
+  }
+  return { ...ticket, _booking: booking };
 }
 
 async function checkinTicketToken(validationToken, actor = 'admin') {
   await ensureTicketingSchema();
   const cleanToken = String(validationToken || '').trim();
+  const tokenHash = hashToken(cleanToken);
   const now = new Date().toISOString();
 
   if (pool) {
     const client = await pool.connect();
     try {
       await client.query('BEGIN');
-      const r = await client.query(`SELECT * FROM issued_tickets WHERE validation_token = $1 FOR UPDATE`, [cleanToken]);
+      const r = await client.query(
+        `SELECT * FROM issued_tickets WHERE token_hash = $1 OR validation_token = $2 FOR UPDATE`,
+        [tokenHash, cleanToken]
+      );
       const ticket = r.rows[0];
       if (!ticket) {
         const err = new Error('Ticket not found.');
@@ -1418,12 +1993,19 @@ async function checkinTicketToken(validationToken, actor = 'admin') {
       if (ticket.status === 'USED') {
         const err = new Error(`Ticket already checked in at ${ticket.used_at || 'earlier'}.`);
         err.status = 409;
+        err.code = 'ALREADY_CHECKED_IN';
         throw err;
       }
       const upd = await client.query(
-        `UPDATE issued_tickets SET status = 'USED', used_at = $1, used_by = $2, updated_at = $3 WHERE id = $4 RETURNING *`,
+        `UPDATE issued_tickets SET status = 'USED', used_at = $1, used_by = $2, updated_at = $3 WHERE id = $4 AND status = 'VALID' RETURNING *`,
         [now, actor, now, ticket.id]
       );
+      if (!upd.rows[0]) {
+        const err = new Error('Ticket already checked in or invalid.');
+        err.status = 409;
+        err.code = 'ALREADY_CHECKED_IN';
+        throw err;
+      }
       await client.query(
         `INSERT INTO ticket_validation_logs (ticket_id, booking_id, event_slug, action, result_status, actor, notes, created_at)
          VALUES ($1,$2,$3,$4,$5,$6,$7,$8)`,
@@ -1441,7 +2023,9 @@ async function checkinTicketToken(validationToken, actor = 'admin') {
 
   return withLocalMutex(async () => {
     const store = getLocalStore();
-    const ticket = (store.issuedTickets || []).find(t => t.validation_token === cleanToken);
+    const ticket = (store.issuedTickets || []).find(
+      t => (t.token_hash && t.token_hash === tokenHash) || t.validation_token === cleanToken
+    );
     if (!ticket) {
       const err = new Error('Ticket not found.');
       err.status = 404;
@@ -1455,6 +2039,7 @@ async function checkinTicketToken(validationToken, actor = 'admin') {
     if (ticket.status === 'USED') {
       const err = new Error(`Ticket already checked in at ${ticket.used_at || 'earlier'}.`);
       err.status = 409;
+      err.code = 'ALREADY_CHECKED_IN';
       throw err;
     }
     ticket.status = 'USED';
@@ -1493,6 +2078,10 @@ module.exports = {
   getEventTicketingConfig,
   upsertEventTicketingConfig,
   createTicketBooking,
+  initiateTicketRegistration,
+  submitRegistrationPaymentProof,
+  processExpiredPaymentRegistrations,
+  reopenExpiredBooking,
   approveTicketBooking,
   rejectTicketBooking,
   resubmitBookingProof,
@@ -1503,5 +2092,8 @@ module.exports = {
   verifyTicketToken,
   checkinTicketToken,
   resolveOriginalComparisonFee,
+  isApprovedStatus,
+  isRejectedStatus,
+  isUnderReviewStatus,
   safeJsonParse
 };

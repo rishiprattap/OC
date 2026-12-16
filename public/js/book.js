@@ -72,9 +72,13 @@
         const nameEl = document.getElementById('custName');
         const phoneEl = document.getElementById('custPhone');
         const emailEl = document.getElementById('custEmail');
+        const cityEl = document.getElementById('custCity');
+        const igEl = document.getElementById('custInstagram');
         if (nameEl && !nameEl.value) nameEl.value = u.name || '';
         if (phoneEl && !phoneEl.value) phoneEl.value = u.phone || '';
         if (emailEl && !emailEl.value) emailEl.value = u.email || '';
+        if (cityEl && !cityEl.value && u.city) cityEl.value = u.city;
+        if (igEl && !igEl.value && u.instagram) igEl.value = u.instagram;
         const notice = document.getElementById('loggedInNotice');
         if (notice) {
           notice.innerHTML = `● Logged in as <strong>${esc(u.name)}</strong>. Your saved details are pre-filled (editable).`;
@@ -355,9 +359,11 @@
     const name = document.getElementById('custName').value.trim();
     const phone = document.getElementById('custPhone').value.replace(/\D/g, '');
     const email = document.getElementById('custEmail').value.trim();
+    const city = document.getElementById('custCity').value.trim();
     if (name.length < 2) return showError('Please enter your full name.');
     if (phone.length < 10 || phone.length > 15) return showError('Please enter a valid 10-digit mobile number.');
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return showError('Please enter a valid email address.');
+    if (city.length < 2) return showError('Please enter your city.');
     goToStep(2);
   });
 
@@ -374,11 +380,55 @@
   });
 
   document.getElementById('btnStep3Back').addEventListener('click', () => goToStep(2));
-  document.getElementById('btnStep3Next').addEventListener('click', () => {
+  document.getElementById('btnStep3Next').addEventListener('click', async () => {
     if (performerMode === 'specific' && selectedPerformers.size === 0) {
       return showError('Please select at least one performer or choose "All performers" / "Just here for the experience".');
     }
-    goToStep(4);
+    const t = getSelectedTypeObj();
+    if (!t) return showError('Please select a ticket pass.');
+
+    const btn = document.getElementById('btnStep3Next');
+    const origText = btn.textContent;
+    btn.disabled = true;
+    btn.textContent = 'SAVING REGISTRATION…';
+    clearAlerts();
+
+    try {
+      const payload = {
+        eventSlug: eventData.slug,
+        customerName: document.getElementById('custName').value.trim(),
+        customerPhone: document.getElementById('custPhone').value.replace(/\D/g, ''),
+        customerEmail: document.getElementById('custEmail').value.trim().toLowerCase(),
+        city: document.getElementById('custCity').value.trim(),
+        instagram: (document.getElementById('custInstagram')?.value || '').trim().replace(/^@+/, ''),
+        ticketTypeKey: t.typeKey,
+        quantity,
+        secondAttendeeName: (document.getElementById('secondAttendeeName')?.value || '').trim(),
+        performerSelectionMode: performerMode,
+        selectedPerformers: Array.from(selectedPerformers),
+        idempotencyKey
+      };
+
+      const res = await fetch('/api/tickets/registrations', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        body: JSON.stringify(payload)
+      });
+      const data = await res.json();
+      if (!res.ok || !data.success) {
+        showError(data.error || 'Could not save registration. Please try again.');
+        btn.disabled = false;
+        btn.textContent = origText;
+        return;
+      }
+
+      window.location.href = data.paymentUrl || `/payment/${encodeURIComponent(data.statusToken)}`;
+    } catch (err) {
+      showError('Network error while saving your registration. Please try again.');
+      btn.disabled = false;
+      btn.textContent = origText;
+    }
   });
 
   document.getElementById('btnStep4Back').addEventListener('click', () => goToStep(3));

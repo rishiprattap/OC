@@ -286,7 +286,7 @@ async function runTicketingTests() {
     const singleRes = await request({ method: 'POST', path: '/api/tickets/bookings' }, singleMp.body, { 'Content-Type': singleMp.contentType });
     assert(singleRes.status === 201, 'Single pass booking created with HTTP 201');
     assert(singleRes.json?.booking?.totalAmount === 499, 'Server calculates Single Pass price ₹499 (ignores tampered browser price)');
-    assert(singleRes.json?.booking?.paymentStatus === 'PENDING' && singleRes.json?.booking?.bookingStatus === 'PENDING_VERIFICATION', 'Booking starts in PENDING / PENDING_VERIFICATION');
+    assert(singleRes.json?.booking?.paymentStatus === 'PAYMENT_UNDER_REVIEW' && singleRes.json?.booking?.bookingStatus === 'PAYMENT_UNDER_REVIEW', 'Booking starts in PAYMENT_UNDER_REVIEW');
 
     const singleBookingId = singleRes.json.booking.bookingId;
     const singleStatusToken = singleRes.json.booking.statusToken;
@@ -358,7 +358,7 @@ async function runTicketingTests() {
     console.log('\n>>> [6/10] Testing Payment Approval, Inventory Deduction, Ticket QR & Duplicate Guard...');
     const approveCoupleRes = await request({ method: 'POST', path: `/api/admin/tickets/bookings/${coupleBookingId}/approve` }, {}, adminHeaders);
     assert(approveCoupleRes.status === 200, 'Admin approves Couple Pass payment');
-    assert(approveCoupleRes.json?.booking?.paymentStatus === 'PAID' && approveCoupleRes.json?.booking?.bookingStatus === 'CONFIRMED', 'Booking transitioned to PAID & CONFIRMED');
+    assert(approveCoupleRes.json?.booking?.paymentStatus === 'PAYMENT_APPROVED' && approveCoupleRes.json?.booking?.bookingStatus === 'PAYMENT_APPROVED', 'Booking transitioned to PAYMENT_APPROVED');
     assert(Boolean(approveCoupleRes.json?.ticket?.ticketId) && Boolean(approveCoupleRes.json?.ticket?.validationToken), 'Unique ticket ID and unguessable QR validation token generated');
     assert(approveCoupleRes.json?.ticket?.validationToken !== coupleBookingId && approveCoupleRes.json?.ticket?.validationToken.length >= 32, 'QR token is unguessable (not sequential booking ID)');
     assert(approveCoupleRes.json?.ticket?.admitsBadge?.includes('ADMITS 2'), 'Couple Pass clearly mentions admitting 2 attendees');
@@ -385,16 +385,16 @@ async function runTicketingTests() {
       reason: 'Screenshot blurry, please re-upload clear UTR screenshot.',
       allowResubmit: true
     }, adminHeaders);
-    assert(rejectRes.status === 200 && rejectRes.json?.booking?.paymentStatus === 'REJECTED', 'Admin rejects payment with reason and allowResubmit=true');
+    assert(rejectRes.status === 200 && rejectRes.json?.booking?.paymentStatus === 'PAYMENT_REJECTED', 'Admin rejects payment with reason PAYMENT_REJECTED and allowResubmit=true');
 
     const resubMp = buildMultipart({
       utrNumber: 'UTR7777888899'
     }, [{ fieldname: 'screenshot', filename: 'clear-proof.png', mimetype: 'image/png', content: VALID_PNG_BUF }]);
     const resubRes = await request({ method: 'POST', path: `/api/tickets/bookings/status/${singleStatusToken}/resubmit` }, resubMp.body, { 'Content-Type': resubMp.contentType });
-    assert(resubRes.status === 200 && resubRes.json?.booking?.paymentStatus === 'PENDING', 'Customer resubmits payment proof and booking returns to PENDING');
+    assert(resubRes.status === 200 && resubRes.json?.booking?.paymentStatus === 'PAYMENT_UNDER_REVIEW', 'Customer resubmits payment proof and booking returns to PAYMENT_UNDER_REVIEW');
 
     const approveSingleRes = await request({ method: 'POST', path: `/api/admin/tickets/bookings/${singleBookingId}/approve` }, {}, adminHeaders);
-    assert(approveSingleRes.status === 200 && approveSingleRes.json?.booking?.bookingStatus === 'CONFIRMED', 'Resubmitted booking approved cleanly');
+    assert(approveSingleRes.status === 200 && approveSingleRes.json?.booking?.bookingStatus === 'PAYMENT_APPROVED', 'Resubmitted booking approved cleanly');
 
     // 8. Overselling Prevention & Concurrent Bookings
     console.log('\n>>> [8/10] Testing Overselling Prevention & Concurrent Bookings...');
@@ -667,10 +667,220 @@ async function runTicketingTests() {
       'Frontend main.js and book.js render strikethrough original price comparison'
     );
 
+    // 12. Full Upgraded Ticketing Workflow (TEST 1 – TEST 8)
+    console.log('\n>>> [12/12] Testing Registration-Before-Payment, 30-Min Timer, Sequential Serials, PDF & QR Check-In...');
+    const upgSlug = `${testPrefix}-amc-upg`;
+    const VALID_PDF_BUF = Buffer.from('%PDF-1.4\n1 0 obj\n<< /Type /Catalog >>\nendobj\ntrailer\n<< /Root 1 0 R >>\n%%EOF\n', 'latin1');
+
+    const upgCreateRes = await request({ method: 'POST', path: '/api/admin/events' }, {
+      slug: upgSlug,
+      name: 'AMC Sequential Showcase',
+      title: 'AMC Sequential Showcase',
+      status: 'Registration Open',
+      registrationProvider: 'internal',
+      ticketing: {
+        enabled: true,
+        totalCapacity: 50,
+        ticketPrefix: 'AMC',
+        manualVerificationEnabled: true,
+        upiId: 'amc@okaxis',
+        payeeName: 'Offstage AMC',
+        singlePass: { enabled: true, name: 'Single Pass', price: 169, availableQuantity: 40 },
+        couplePass: { enabled: true, name: 'Couple Pass', price: 299, availableQuantity: 10 }
+      }
+    }, adminHeaders);
+    assert(upgCreateRes.status === 201 && upgCreateRes.json?.event?.ticketing?.ticketPrefix === 'AMC', 'Configured event with custom ticketPrefix AMC');
+
+    // TEST 1: Registration saved BEFORE payment -> AWAITING_PAYMENT -> 30-min expiry + single reminder -> Admin reopen
+    const t1Reg = await request({ method: 'POST', path: '/api/tickets/registrations' }, {
+      eventSlug: upgSlug,
+      customerName: 'Unpaid Participant',
+      customerPhone: '9811100001',
+      customerEmail: 'unpaid.t1@example.com',
+      city: 'New Delhi',
+      instagram: '@unpaid_poet',
+      ticketTypeKey: 'single',
+      quantity: 1,
+      performerSelectionMode: 'experience'
+    });
+    assert(
+      t1Reg.status === 201 &&
+      t1Reg.json?.booking?.paymentStatus === 'AWAITING_PAYMENT' &&
+      Boolean(t1Reg.json?.paymentDeadline),
+      'TEST 1a: Registration saved BEFORE payment with status AWAITING_PAYMENT & 30m deadline'
+    );
+    const t1RegId = t1Reg.json.registrationId;
+    const t1Token = t1Reg.json.statusToken;
+
+    const adminAwaitList = await request({ method: 'GET', path: `/api/admin/tickets/bookings?eventSlug=${upgSlug}&paymentStatus=AWAITING_PAYMENT` }, null, adminHeaders);
+    assert(
+      adminAwaitList.status === 200 &&
+      adminAwaitList.json?.bookings?.some(b => b.bookingId === t1RegId && b.city === 'New Delhi' && b.instagram === 'unpaid_poet'),
+      'TEST 1b: AWAITING_PAYMENT registration immediately visible in Admin with city & instagram'
+    );
+
+    const futureIso = new Date(Date.now() + 35 * 60 * 1000).toISOString();
+    const cron1 = await request({ method: 'POST', path: '/api/cron/process-expired-payments' }, { nowOverride: futureIso }, adminHeaders);
+    assert(cron1.status === 200 && cron1.json?.expiredCount >= 1 && cron1.json?.remindersDispatched >= 1, 'TEST 1c: Cron marks unpaid overdue registration as PAYMENT_EXPIRED & sends reminder');
+
+    const cron2 = await request({ method: 'POST', path: '/api/cron/process-expired-payments' }, { nowOverride: futureIso }, adminHeaders);
+    assert(cron2.status === 200 && cron2.json?.remindersDispatched === 0, 'TEST 1d: Cron never sends reminder email twice for same expired registration');
+
+    const expiredUploadMp = buildMultipart({ utrNumber: 'UTREXP01' }, [{ fieldname: 'screenshot', filename: 'exp.png', mimetype: 'image/png', content: VALID_PNG_BUF }]);
+    const expiredUploadRes = await request({ method: 'POST', path: `/api/tickets/registrations/${t1Token}/payment-proof` }, expiredUploadMp.body, { 'Content-Type': expiredUploadMp.contentType });
+    assert(expiredUploadRes.status === 410, 'TEST 1e: Uploading proof after 30-min expiration rejected with 410');
+
+    const reopenRes = await request({ method: 'POST', path: `/api/admin/tickets/bookings/${t1RegId}/reopen` }, { extensionMinutes: 30 }, adminHeaders);
+    assert(reopenRes.status === 200 && reopenRes.json?.booking?.paymentStatus === 'AWAITING_PAYMENT', 'TEST 1f: Admin manually reopens expired registration back to AWAITING_PAYMENT');
+
+    // TEST 2: Register -> upload screenshot (PNG) -> PAYMENT_UNDER_REVIEW -> duplicate blocked -> NO reminder email on cron
+    const t2Reg = await request({ method: 'POST', path: '/api/tickets/registrations' }, {
+      eventSlug: upgSlug,
+      customerName: 'Uploaded Promptly',
+      customerPhone: '9811100002',
+      customerEmail: 'paid.t2@example.com',
+      city: 'Mumbai',
+      ticketTypeKey: 'single',
+      quantity: 1,
+      performerSelectionMode: 'experience'
+    });
+    const t2Token = t2Reg.json.statusToken;
+    const t2RegId = t2Reg.json.registrationId;
+    const t2ProofMp = buildMultipart({}, [{ fieldname: 'screenshot', filename: 'upi.png', mimetype: 'image/png', content: VALID_PNG_BUF }]);
+    const t2Upload = await request({ method: 'POST', path: `/api/tickets/registrations/${t2Token}/payment-proof` }, t2ProofMp.body, { 'Content-Type': t2ProofMp.contentType });
+    assert(
+      t2Upload.status === 200 &&
+      t2Upload.json?.booking?.paymentStatus === 'PAYMENT_UNDER_REVIEW' &&
+      t2Upload.json?.message?.includes('Your payment screenshot has been submitted successfully'),
+      'TEST 2a: Screenshot upload transitions AWAITING_PAYMENT -> PAYMENT_UNDER_REVIEW with exact confirmation text'
+    );
+    const t2DupUpload = await request({ method: 'POST', path: `/api/tickets/registrations/${t2Token}/payment-proof` }, t2ProofMp.body, { 'Content-Type': t2ProofMp.contentType });
+    assert(t2DupUpload.status === 409, 'TEST 2b: Duplicate payment screenshot upload prevented with 409');
+
+    const cronAfterUpload = await request({ method: 'POST', path: '/api/cron/process-expired-payments' }, { nowOverride: new Date(Date.now() + 65 * 60 * 1000).toISOString() }, adminHeaders);
+    const storeMid = getLocalStore();
+    const t2Reminders = (storeMid.emailLogs || []).filter(l => l.registration_id === t2RegId && l.email_type === 'TICKET_PAYMENT_EXPIRED_REMINDER');
+    assert(t2Reminders.length === 0 && cronAfterUpload.status === 200, 'TEST 2c: No reminder email sent for registrations that uploaded payment proof');
+
+    // TEST 3: Upload PDF proof & quantity=2 -> Admin approve -> Sequential AMC-001 & AMC-002 + PDF ticket + single email
+    const t3Reg = await request({ method: 'POST', path: '/api/tickets/registrations' }, {
+      eventSlug: upgSlug,
+      customerName: 'Rishi Pratap Singh',
+      customerPhone: '9811100003',
+      customerEmail: 'rishi.t3@example.com',
+      city: 'Delhi',
+      ticketTypeKey: 'single',
+      quantity: 2,
+      performerSelectionMode: 'all'
+    });
+    assert(t3Reg.status === 201 && t3Reg.json?.booking?.totalAmount === 338, 'TEST 3a: Quantity=2 calculates exact server total ₹338');
+    const t3Token = t3Reg.json.statusToken;
+    const t3RegId = t3Reg.json.registrationId;
+    const t3PdfMp = buildMultipart({}, [{ fieldname: 'screenshot', filename: 'receipt.pdf', mimetype: 'application/pdf', content: VALID_PDF_BUF }]);
+    const t3Upload = await request({ method: 'POST', path: `/api/tickets/registrations/${t3Token}/payment-proof` }, t3PdfMp.body, { 'Content-Type': t3PdfMp.contentType });
+    assert(t3Upload.status === 200 && t3Upload.json?.booking?.paymentStatus === 'PAYMENT_UNDER_REVIEW', 'TEST 3b: PDF payment proof accepted and marked PAYMENT_UNDER_REVIEW');
+
+    const t3Approve = await request({ method: 'POST', path: `/api/admin/tickets/bookings/${t3RegId}/approve` }, {}, adminHeaders);
+    assert(
+      t3Approve.status === 200 &&
+      t3Approve.json?.booking?.paymentStatus === 'PAYMENT_APPROVED' &&
+      Array.isArray(t3Approve.json?.tickets) &&
+      t3Approve.json.tickets.length === 2 &&
+      t3Approve.json.tickets[0].ticketNumber === 'AMC-001' &&
+      t3Approve.json.tickets[1].ticketNumber === 'AMC-002',
+      'TEST 3c: Approval issues sequential AMC-001 and AMC-002 for qty=2'
+    );
+    const t3DupApprove = await request({ method: 'POST', path: `/api/admin/tickets/bookings/${t3RegId}/approve` }, {}, adminHeaders);
+    assert(t3DupApprove.status === 409, 'TEST 3d: Repeated approval prevented (no duplicate tickets or duplicate emails)');
+
+    const t3PdfRes = await request({ method: 'GET', path: `/api/tickets/bookings/status/${t3Token}/pdf` });
+    assert(t3PdfRes.status === 200 && t3PdfRes.buffer.slice(0, 5).toString('ascii') === '%PDF-', 'TEST 3e: Downloadable PDF ticket generates valid binary %PDF document');
+
+    // TEST 4: Reject -> rejection email -> resubmit -> approve gets next sequential AMC-003
+    const t4Reject = await request({ method: 'POST', path: `/api/admin/tickets/bookings/${t2RegId}/reject` }, {
+      reason: 'Amount cropped out',
+      allowResubmit: true
+    }, adminHeaders);
+    assert(t4Reject.status === 200 && t4Reject.json?.booking?.paymentStatus === 'PAYMENT_REJECTED', 'TEST 4a: Admin rejects payment -> PAYMENT_REJECTED');
+    const t4ResubMp = buildMultipart({}, [{ fieldname: 'screenshot', filename: 'fixed.png', mimetype: 'image/png', content: VALID_PNG_BUF }]);
+    const t4Resub = await request({ method: 'POST', path: `/api/tickets/bookings/status/${t2Token}/resubmit` }, t4ResubMp.body, { 'Content-Type': t4ResubMp.contentType });
+    assert(t4Resub.status === 200 && t4Resub.json?.booking?.paymentStatus === 'PAYMENT_UNDER_REVIEW', 'TEST 4b: Participant resubmits corrected screenshot -> PAYMENT_UNDER_REVIEW');
+    const t4Approve = await request({ method: 'POST', path: `/api/admin/tickets/bookings/${t2RegId}/approve` }, {}, adminHeaders);
+    assert(t4Approve.status === 200 && t4Approve.json?.ticket?.ticketNumber === 'AMC-003', 'TEST 4c: Re-approved registration assigned next sequential serial AMC-003');
+
+    // TEST 5 & 6: Public QR verification -> Check-in -> Already Checked In
+    const amc1Token = t3Approve.json.tickets[0].validationToken;
+    const amcVerify1 = await request({ method: 'GET', path: `/api/tickets/verify/${amc1Token}` });
+    assert(
+      amcVerify1.status === 200 &&
+      amcVerify1.json?.heading === 'VALID TICKET' &&
+      amcVerify1.json?.ticket?.ticketNumber === 'AMC-001' &&
+      amcVerify1.json?.ticket?.paymentStatusLabel === 'Verified' &&
+      amcVerify1.json?.ticket?.entryStatusLabel === 'Not Checked In' &&
+      !amcVerify1.raw.includes('9811100003') &&
+      !amcVerify1.raw.includes('rishi.t3@example.com'),
+      'TEST 5: QR verification shows VALID TICKET, AMC-001, Verified payment, Not Checked In, without leaking phone/email'
+    );
+    const verifyHtmlPage = await request({ method: 'GET', path: `/verify/${amc1Token}` });
+    const paymentHtmlPage = await request({ method: 'GET', path: `/payment/${t3Token}` });
+    assert(verifyHtmlPage.status === 200 && paymentHtmlPage.status === 200, 'Public /verify/:token and /payment/:token HTML pages serve cleanly');
+
+    const [chk1, chk2] = await Promise.all([
+      request({ method: 'POST', path: `/api/admin/tickets/verify/${amc1Token}/checkin` }, {}, adminHeaders),
+      request({ method: 'POST', path: `/api/admin/tickets/verify/${amc1Token}/checkin` }, {}, adminHeaders)
+    ]);
+    assert(
+      [chk1.status, chk2.status].includes(200) && [chk1.status, chk2.status].includes(409),
+      'TEST 6a: Concurrent check-in allows exactly 1 admission and rejects second atomically (409)'
+    );
+    const amcVerifyAfter = await request({ method: 'GET', path: `/api/tickets/verify/${amc1Token}` });
+    assert(
+      amcVerifyAfter.status === 200 &&
+      amcVerifyAfter.json?.heading === 'ALREADY CHECKED IN' &&
+      amcVerifyAfter.json?.ticket?.entryStatusLabel === 'Already Checked In',
+      'TEST 6b: Re-scanning QR displays ALREADY CHECKED IN'
+    );
+    const invalidVerify = await request({ method: 'GET', path: '/api/tickets/verify/invalid-nonexistent-token-999' });
+    assert(invalidVerify.status === 404 && invalidVerify.json?.heading === 'INVALID TICKET', 'TEST 6c: Unknown QR token returns INVALID TICKET');
+
+    // TEST 7: Concurrent approvals on multiple bookings assign strictly unique sequential serials (AMC-004, AMC-005)
+    const [bA, bB] = await Promise.all([
+      request({ method: 'POST', path: '/api/tickets/registrations' }, {
+        eventSlug: upgSlug, customerName: 'Concur A', customerPhone: '9811100004', customerEmail: 'ca@example.com', city: 'Pune', ticketTypeKey: 'single', quantity: 1, performerSelectionMode: 'experience'
+      }),
+      request({ method: 'POST', path: '/api/tickets/registrations' }, {
+        eventSlug: upgSlug, customerName: 'Concur B', customerPhone: '9811100005', customerEmail: 'cb@example.com', city: 'Goa', ticketTypeKey: 'single', quantity: 1, performerSelectionMode: 'experience'
+      })
+    ]);
+    const proofA = buildMultipart({}, [{ fieldname: 'screenshot', filename: 'pa.png', mimetype: 'image/png', content: VALID_PNG_BUF }]);
+    const proofB = buildMultipart({}, [{ fieldname: 'screenshot', filename: 'pb.png', mimetype: 'image/png', content: VALID_PNG_BUF }]);
+    await Promise.all([
+      request({ method: 'POST', path: `/api/tickets/registrations/${bA.json.statusToken}/payment-proof` }, proofA.body, { 'Content-Type': proofA.contentType }),
+      request({ method: 'POST', path: `/api/tickets/registrations/${bB.json.statusToken}/payment-proof` }, proofB.body, { 'Content-Type': proofB.contentType })
+    ]);
+    const [appA, appB] = await Promise.all([
+      request({ method: 'POST', path: `/api/admin/tickets/bookings/${bA.json.registrationId}/approve` }, {}, adminHeaders),
+      request({ method: 'POST', path: `/api/admin/tickets/bookings/${bB.json.registrationId}/approve` }, {}, adminHeaders)
+    ]);
+    const issuedSet = new Set([appA.json?.ticket?.ticketNumber, appB.json?.ticket?.ticketNumber]);
+    assert(
+      appA.status === 200 && appB.status === 200 && issuedSet.has('AMC-004') && issuedSet.has('AMC-005') && issuedSet.size === 2,
+      'TEST 7: Simultaneous approvals generate unique sequential AMC-004 and AMC-005 with zero duplicates'
+    );
+
+    // TEST 8: Fresh Admin list & totals remain consistent across reloads
+    const freshAdminList = await request({ method: 'GET', path: `/api/admin/tickets/bookings?eventSlug=${upgSlug}` }, null, adminHeaders);
+    assert(
+      freshAdminList.status === 200 &&
+      freshAdminList.json?.stats?.totalTicketsIssued === 5 &&
+      freshAdminList.json?.stats?.approvedPayments === 4,
+      'TEST 8: Admin stats & sequential ticket totals persist accurately (5 tickets across 4 approved registrations)'
+    );
+
   } finally {
     // Cleanup test records
     try {
-      const slugs = [enabledSlug, disabledSlug, concurSlug, `${testPrefix}-ext-cta`, `${testPrefix}-none-cta`, `${testPrefix}-adhure-musafir-169`];
+      const slugs = [enabledSlug, disabledSlug, concurSlug, `${testPrefix}-ext-cta`, `${testPrefix}-none-cta`, `${testPrefix}-adhure-musafir-169`, `${testPrefix}-amc-upg`];
       if (pool) {
         for (const s of slugs) {
           await pool.query(`DELETE FROM ticket_validation_logs WHERE event_slug = $1`, [s]).catch(() => {});
