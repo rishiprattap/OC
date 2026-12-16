@@ -21,6 +21,8 @@ const emailRouter = require('./routes/email');
 const galleryRouter = require('./routes/gallery');
 const eventsRouter = require('./routes/events');
 const adminEventsRouter = require('./routes/adminEvents');
+const ticketsRouter = require('./routes/tickets');
+const adminTicketsRouter = require('./routes/adminTickets');
 const { router: authRouter } = require('./routes/auth');
 const userRouter = require('./routes/user');
 
@@ -107,6 +109,22 @@ const adminLoginLimiter = rateLimit({
   legacyHeaders: false
 });
 
+const ticketBookingLimiter = rateLimit({
+  windowMs: 60 * 60 * 1000,
+  max: isDevOrTest ? 2000 : 20,
+  message: { success: false, error: 'Too many ticket booking attempts. Please try again later.' },
+  standardHeaders: true,
+  legacyHeaders: false
+});
+
+const ticketVerifyLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: isDevOrTest ? 2000 : 60,
+  message: { success: false, error: 'Too many verification requests. Please wait a moment.' },
+  standardHeaders: true,
+  legacyHeaders: false
+});
+
 // ─── Static Files ─────────────────────────────────────────────────────────────
 const publicDir = path.join(__dirname, '..', 'public');
 app.use(express.static(publicDir, { index: false }));
@@ -133,6 +151,10 @@ app.use('/api/certificate', certificateRouter);
 app.use('/api/admin/login', adminLoginLimiter);  // rate limit login specifically
 app.use('/api/admin', adminRouter);
 app.use('/api/admin/events', adminEventsRouter);
+app.use('/api/admin/tickets', adminTicketsRouter);
+app.use('/api/tickets/bookings', ticketBookingLimiter);
+app.use('/api/tickets/verify', ticketVerifyLimiter);
+app.use('/api/tickets', ticketsRouter);
 app.use('/api/events', eventsRouter);
 app.use('/api/email', emailRouter);
 app.use('/api/gallery', galleryRouter);
@@ -196,7 +218,7 @@ app.get('/api/config', async (req, res) => {
 // ─── Frontend HTML Routes & SSR Hydration ─────────────────────────────────────
 const fs = require('fs');
 const { getActiveEvent, getEventBySlug } = require('./db');
-const { formatEventPublic } = require('./routes/events');
+const { formatEventPublic, attachTicketingPublic } = require('./routes/events');
 
 async function sendHydratedHtml(filePath, req, res, targetSlug = null) {
   try {
@@ -210,7 +232,7 @@ async function sendHydratedHtml(filePath, req, res, targetSlug = null) {
       evt = await getActiveEvent();
     }
     if (evt) {
-      const publicEvt = formatEventPublic(evt);
+      const publicEvt = await attachTicketingPublic(formatEventPublic(evt));
       const safeJson = JSON.stringify(publicEvt).replace(/</g, '\\u003c');
       const injection = `<script id="__INITIAL_EVENT__">window.__INITIAL_EVENT__ = ${safeJson};</script>`;
       html = html.replace('</head>', `${injection}\n</head>`);
@@ -245,10 +267,14 @@ app.get(['/gallery', '/event-gallery'], (req, res) => sendNoCacheFile(path.join(
 app.get('/scanner', (req, res) => sendNoCacheFile(path.join(publicDir, 'scanner.html'), res));
 app.get(['/account', '/login', '/signup', '/reset-password'], (req, res) => sendNoCacheFile(path.join(publicDir, 'account.html'), res));
 app.get('/admin', (req, res) => sendNoCacheFile(path.join(publicDir, 'admin.html'), res));
+app.get('/book', (req, res) => sendHydratedHtml(path.join(publicDir, 'book.html'), req, res));
+app.get('/booking-status/:token', (req, res) => sendNoCacheFile(path.join(publicDir, 'booking-status.html'), res));
+app.get(['/ticket/verify/:token', '/verify-ticket'], (req, res) => sendNoCacheFile(path.join(publicDir, 'ticket.html'), res));
 
 // ─── Scalable Event-Specific URLs (Requirement 4) ─────────────────────────────
 app.get('/event/:slug', (req, res) => sendHydratedHtml(path.join(publicDir, 'index.html'), req, res, req.params.slug));
 app.get('/event/:slug/register', (req, res) => sendHydratedHtml(path.join(publicDir, 'register.html'), req, res, req.params.slug));
+app.get('/event/:slug/book', (req, res) => sendHydratedHtml(path.join(publicDir, 'book.html'), req, res, req.params.slug));
 app.get('/event/:slug/gallery', (req, res) => res.sendFile(path.join(publicDir, 'gallery.html')));
 app.get('/event/:slug/certificate', (req, res) => res.sendFile(path.join(publicDir, 'certificate.html')));
 

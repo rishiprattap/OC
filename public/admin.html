@@ -1030,6 +1030,9 @@
         <button class="admin-nav-item" data-tab="events" onclick="showTab('events')">
           <span class="nav-icon">🎪</span><span class="nav-label">Events Management</span>
         </button>
+        <button class="admin-nav-item" data-tab="ticketSales" onclick="showTab('ticketSales')">
+          <span class="nav-icon">🎟️</span><span class="nav-label">Ticket Sales</span>
+        </button>
         <button class="admin-nav-item" data-tab="registrations" onclick="showTab('registrations')">
           <span class="nav-icon">📋</span><span class="nav-label">Registrations</span>
         </button>
@@ -1828,6 +1831,64 @@
         </div>
       </div>
 
+      <!-- ── TICKET SALES TAB ───────────────────────────── -->
+      <div id="tabTicketSales" style="display:none;">
+        <div style="margin-bottom:24px; display:flex; justify-content:space-between; align-items:flex-end; flex-wrap:wrap; gap:12px;">
+          <div>
+            <h1 style="font-family:'Cormorant Garamond',Georgia,serif; font-size:32px; margin:0 0 4px;">Ticket Sales &amp; Bookings</h1>
+            <p style="color:#8e8477; font-size:13px; margin:0;">Verify UPI payments, manage pass inventory, issue digital QR tickets, and export sales reports.</p>
+          </div>
+          <div style="display:flex; gap:8px; flex-wrap:wrap;">
+            <button type="button" class="cta cta-primary" onclick="exportTicketBookings('xlsx')" style="display:inline-flex; align-items:center; gap:6px;">
+              <span>📊</span> Export Excel (.xlsx)
+            </button>
+            <button type="button" class="cta cta-secondary" onclick="exportTicketBookings('csv')" style="display:inline-flex; align-items:center; gap:6px;">
+              <span>📥</span> Export CSV
+            </button>
+          </div>
+        </div>
+
+        <!-- 8 Overview Cards -->
+        <div class="stats-grid" id="tsStatsGrid" style="margin-bottom:22px;">
+          <div class="stat-card"><div class="stat-label">Total Bookings</div><div class="stat-value" id="tsStatTotal">—</div></div>
+          <div class="stat-card"><div class="stat-label">Approved Bookings</div><div class="stat-value green" id="tsStatApproved">—</div></div>
+          <div class="stat-card"><div class="stat-label">Pending Verification</div><div class="stat-value gold" id="tsStatPending">—</div></div>
+          <div class="stat-card"><div class="stat-label">Rejected Bookings</div><div class="stat-value orange" id="tsStatRejected">—</div></div>
+          <div class="stat-card"><div class="stat-label">Confirmed Revenue</div><div class="stat-value green" id="tsStatRevenue">—</div></div>
+          <div class="stat-card"><div class="stat-label">Single Passes Sold</div><div class="stat-value" id="tsStatSingleSold">—</div></div>
+          <div class="stat-card"><div class="stat-label">Couple Passes Sold</div><div class="stat-value gold" id="tsStatCoupleSold">—</div></div>
+          <div class="stat-card"><div class="stat-label">Remaining Inventory</div><div class="stat-value green" id="tsStatRemaining">—</div></div>
+        </div>
+
+        <!-- Filters & Search -->
+        <div class="controls-bar" style="display:flex; gap:10px; flex-wrap:wrap; align-items:center;">
+          <input type="search" class="search-input" id="tsSearchInput" placeholder="Search Booking ID, customer, mobile, email, UTR…" oninput="loadTicketSales(1)">
+          <select class="filter-select" id="tsEventFilter" onchange="loadTicketSales(1)">
+            <option value="">All Events</option>
+          </select>
+          <select class="filter-select" id="tsTypeFilter" onchange="loadTicketSales(1)">
+            <option value="ALL">All Ticket Types</option>
+            <option value="single">Single Pass</option>
+            <option value="couple">Couple Pass</option>
+          </select>
+          <select class="filter-select" id="tsPaymentStatusFilter" onchange="loadTicketSales(1)">
+            <option value="ALL">All Payment Statuses</option>
+            <option value="PENDING">Pending Verification</option>
+            <option value="PAID">Paid / Approved</option>
+            <option value="REJECTED">Rejected</option>
+          </select>
+          <input type="date" class="filter-select" id="tsDateFrom" title="From Date" onchange="loadTicketSales(1)">
+          <input type="date" class="filter-select" id="tsDateTo" title="To Date" onchange="loadTicketSales(1)">
+          <button type="button" class="cta cta-secondary" onclick="loadTicketSales(1)">⟳ Refresh</button>
+        </div>
+
+        <div id="tsTableWrapper" style="overflow-x:auto;">
+          <div class="empty-state"><p>Loading ticket bookings…</p></div>
+        </div>
+
+        <div id="tsPaginationBar" style="display:flex; justify-content:space-between; align-items:center; margin-top:16px; flex-wrap:wrap; gap:10px;"></div>
+      </div>
+
     </main>
   </div>
 
@@ -1873,6 +1934,43 @@
       <div class="modal-actions" style="justify-content: flex-end; gap: 10px;">
         <button type="button" class="action-btn btn-view" onclick="closeConfirmModal()">Cancel</button>
         <button type="button" class="cta" id="confirmDialogConfirmBtn">Confirm</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Ticket Booking Verification Detail Modal -->
+  <div class="modal-overlay" id="ticketBookingModal" style="display:none;">
+    <div class="modal-card" style="width: min(720px, 95vw);">
+      <div class="modal-header">
+        <div>
+          <div style="font-size:11px; color:#8e8477; font-weight:800; letter-spacing:0.1em; text-transform:uppercase;">PAYMENT VERIFICATION &amp; TICKET DETAILS</div>
+          <div style="font-family:monospace; font-size:18px; font-weight:900; color:#e4ad57;" id="tbModalTitle">—</div>
+        </div>
+        <button class="modal-close" onclick="closeTicketBookingModal()">✕</button>
+      </div>
+      <div class="modal-body" id="tbModalBody"></div>
+      <div class="modal-actions" id="tbModalActions"></div>
+    </div>
+  </div>
+
+  <!-- Ticket Rejection Modal -->
+  <div class="modal-overlay" id="ticketRejectModal" style="display:none;">
+    <div class="modal-card" style="width: min(480px, 92vw);">
+      <div class="modal-header">
+        <div style="font-size:16px; font-weight:800; color:#e26947;">Reject Ticket Payment</div>
+        <button class="modal-close" onclick="closeTicketRejectModal()">✕</button>
+      </div>
+      <div class="modal-body" style="padding:20px;">
+        <p style="font-size:13.5px; color:#d5cbbd; margin:0 0 12px;">Rejecting booking <strong id="tbRejectBookingId" style="color:#e4ad57;"></strong>. Enter the reason to email the customer:</p>
+        <textarea id="tbRejectReasonInput" class="admin-textarea" rows="3" placeholder="e.g. UTR not found in bank statement, screenshot unclear, partial amount paid…"></textarea>
+        <label style="display:flex; align-items:center; gap:8px; cursor:pointer; color:#f7eee1; font-size:13px;">
+          <input type="checkbox" id="tbRejectAllowResubmit" checked style="accent-color:#e4ad57;">
+          <span>Allow customer to resubmit payment proof via their status link</span>
+        </label>
+      </div>
+      <div class="modal-actions" style="justify-content:flex-end; gap:10px;">
+        <button type="button" class="action-btn btn-view" onclick="closeTicketRejectModal()">Cancel</button>
+        <button type="button" class="cta" id="btnConfirmTicketReject" style="background:#e26947; color:#fff;" onclick="confirmTicketReject()">Confirm Rejection</button>
       </div>
     </div>
   </div>
@@ -1960,6 +2058,7 @@
           <button type="button" class="modal-tab-btn" id="tabBtnEvtMedia" onclick="switchEvtModalTab('media')">5. Media &amp; Posters</button>
           <button type="button" class="modal-tab-btn" id="tabBtnEvtReg" onclick="switchEvtModalTab('reg')">6. Registration</button>
           <button type="button" class="modal-tab-btn" id="tabBtnEvtSocial" onclick="switchEvtModalTab('social')">7. Social &amp; Contact</button>
+          <button type="button" class="modal-tab-btn" id="tabBtnEvtTicketing" onclick="switchEvtModalTab('ticketing')">8. Ticketing &amp; Sales</button>
         </div>
 
         <form id="eventEditorForm" novalidate onsubmit="saveEventForm(event)">
@@ -2510,6 +2609,191 @@
             </div>
           </div>
 
+          <!-- TAB 8: TICKETING & SALES -->
+          <div id="evtTabContentTicketing" style="display:none;">
+            <div style="background:#110f0d; border:1px solid rgba(228,173,87,0.35); border-radius:10px; padding:16px; margin-bottom:18px; display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:12px;">
+              <div>
+                <div style="font-size:12px; font-weight:800; letter-spacing:0.1em; color:#e4ad57; text-transform:uppercase;">TICKETING &amp; SALES</div>
+                <div style="font-size:13px; color:#d5cbbd; margin-top:2px;">Enable audience ticket passes, capacity tracking, performers lineup, and digital QR ticket issuance.</div>
+              </div>
+              <label style="display:flex; align-items:center; gap:10px; cursor:pointer; font-weight:800; color:#f7eee1; font-size:13.5px;">
+                <input type="checkbox" id="evtTicketingEnabled" onchange="onTicketingToggleChange()" style="width:18px; height:18px; accent-color:#e4ad57;">
+                <span>Enable Ticket Sales</span>
+              </label>
+            </div>
+
+            <div id="evtTicketingConfigFields" style="display:none;">
+              <!-- A. TICKET TYPES -->
+              <div class="panel-card" style="padding:16px; margin-bottom:16px;">
+                <div class="panel-title" style="font-size:13.5px; color:#e4ad57;">A. Ticket Types</div>
+
+                <!-- Single Pass -->
+                <div style="background:#0d0c0a; border:1px solid #2a231c; border-radius:10px; padding:14px; margin-bottom:12px;">
+                  <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px;">
+                    <strong style="color:#f7eee1;">1. Single Pass</strong>
+                    <label style="display:flex; align-items:center; gap:6px; font-size:12.5px; color:#6edb8c; cursor:pointer;">
+                      <input type="checkbox" id="evtSingleEnabled" checked style="accent-color:#e4ad57;"> Enabled
+                    </label>
+                  </div>
+                  <div class="form-grid-3">
+                    <div>
+                      <label class="admin-label">Ticket Name</label>
+                      <input type="text" class="admin-input" id="evtSingleName" value="Single Pass">
+                    </div>
+                    <div>
+                      <label class="admin-label">Price (INR ₹)</label>
+                      <input type="number" class="admin-input" id="evtSinglePrice" min="0" value="499">
+                    </div>
+                    <div>
+                      <label class="admin-label">Available Quantity</label>
+                      <input type="number" class="admin-input" id="evtSingleQty" min="0" value="100">
+                    </div>
+                  </div>
+                  <label class="admin-label">Optional Description</label>
+                  <input type="text" class="admin-input" id="evtSingleDesc" placeholder="e.g. Admits 1 attendee to the live showcase" style="margin-bottom:0;">
+                </div>
+
+                <!-- Couple Pass -->
+                <div style="background:#0d0c0a; border:1px solid #2a231c; border-radius:10px; padding:14px;">
+                  <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px;">
+                    <strong style="color:#f7eee1;">2. Couple Pass (Admits 2)</strong>
+                    <label style="display:flex; align-items:center; gap:6px; font-size:12.5px; color:#6edb8c; cursor:pointer;">
+                      <input type="checkbox" id="evtCoupleEnabled" checked style="accent-color:#e4ad57;"> Enabled
+                    </label>
+                  </div>
+                  <div class="form-grid-3">
+                    <div>
+                      <label class="admin-label">Ticket Name</label>
+                      <input type="text" class="admin-input" id="evtCoupleName" value="Couple Pass">
+                    </div>
+                    <div>
+                      <label class="admin-label">Price (INR ₹)</label>
+                      <input type="number" class="admin-input" id="evtCouplePrice" min="0" value="899">
+                    </div>
+                    <div>
+                      <label class="admin-label">Available Quantity</label>
+                      <input type="number" class="admin-input" id="evtCoupleQty" min="0" value="50">
+                    </div>
+                  </div>
+                  <label class="admin-label">Optional Description</label>
+                  <input type="text" class="admin-input" id="evtCoupleDesc" placeholder="e.g. Discounted pass for 2 attendees entering together">
+                  <div style="display:flex; gap:18px; flex-wrap:wrap; margin-top:4px;">
+                    <label style="display:flex; align-items:center; gap:6px; font-size:12.5px; color:#d5cbbd; cursor:pointer;">
+                      <input type="checkbox" id="evtAllowSecondAttendee" checked style="accent-color:#e4ad57;"> Show Second Attendee Name field
+                    </label>
+                    <label style="display:flex; align-items:center; gap:6px; font-size:12.5px; color:#d5cbbd; cursor:pointer;">
+                      <input type="checkbox" id="evtRequireSecondAttendee" style="accent-color:#e4ad57;"> Make Second Attendee Name required
+                    </label>
+                  </div>
+                </div>
+              </div>
+
+              <!-- B. EVENT CAPACITY -->
+              <div class="panel-card" style="padding:16px; margin-bottom:16px;">
+                <div class="panel-title" style="font-size:13.5px; color:#e4ad57;">
+                  <span>B. Event Capacity &amp; Inventory</span>
+                  <span id="evtTicketingAvailBadge" class="status-pill status-VERIFIED" style="font-size:10.5px;">—</span>
+                </div>
+                <div class="form-grid-2">
+                  <div>
+                    <label class="admin-label">Total Ticket Inventory (0 = use per-type sum)</label>
+                    <input type="number" class="admin-input" id="evtTotalTicketCapacity" min="0" value="150">
+                  </div>
+                  <div style="display:flex; align-items:center; padding-top:10px;">
+                    <label style="display:flex; align-items:center; gap:8px; cursor:pointer; color:#f7eee1; font-size:13px;">
+                      <input type="checkbox" id="evtSalesClosedManual" style="accent-color:#e26947;">
+                      <span>Manually Close Ticket Sales</span>
+                    </label>
+                  </div>
+                </div>
+              </div>
+
+              <!-- C. HOSTS / PERFORMERS -->
+              <div class="panel-card" style="padding:16px; margin-bottom:16px;">
+                <div class="panel-title" style="font-size:13.5px; color:#e4ad57;">C. Hosts / Performers Lineup</div>
+                <p style="font-size:12px; color:#8e8477; margin:0 0 10px;">Appears on the customer booking form under "WHO ARE YOU COMING TO SEE?".</p>
+                <div style="display:flex; gap:8px; margin-bottom:12px;">
+                  <input type="text" class="admin-input" id="evtHostInput" placeholder="Enter host or performer name…" style="margin-bottom:0; flex:1;">
+                  <button type="button" class="cta" onclick="addTicketingHost()" style="padding:10px 16px; font-size:12px;">+ Add</button>
+                </div>
+                <div id="evtHostsList" style="display:flex; flex-direction:column; gap:8px;"></div>
+              </div>
+
+              <!-- D. PAYMENT CONFIGURATION -->
+              <div class="panel-card" style="padding:16px; margin-bottom:16px;">
+                <div class="panel-title" style="font-size:13.5px; color:#e4ad57;">D. Event-Specific Payment Configuration</div>
+                <div class="form-grid-2">
+                  <div>
+                    <label class="admin-label">UPI ID</label>
+                    <input type="text" class="admin-input" id="evtTicketUpiId" placeholder="e.g. eventupi@okaxis">
+                  </div>
+                  <div>
+                    <label class="admin-label">Payee Name</label>
+                    <input type="text" class="admin-input" id="evtTicketPayeeName" placeholder="e.g. Offstage Creators">
+                  </div>
+                </div>
+
+                <label class="admin-label">Event-Specific Ticket Payment QR Code</label>
+                <div class="admin-upload-widget" id="widgetTicketQr">
+                  <div class="upload-widget-header">
+                    <div class="upload-widget-title"><span>📱</span> Dedicated Event Ticket QR</div>
+                    <span class="upload-widget-badge">JPG, PNG, WebP • Max 5MB</span>
+                  </div>
+                  <div class="upload-dropzone" id="dropzoneTicketQr">
+                    <span class="upload-dropzone-icon">📲</span>
+                    <p class="upload-dropzone-prompt">Drag &amp; drop event-specific UPI QR image here</p>
+                    <button type="button" class="btn-trigger-picker" id="btnBrowseTicketQr">📁 Browse / Upload Ticket QR</button>
+                    <input type="file" id="fileInputTicketQr" accept="image/jpeg,image/png,image/webp,image/jpg" style="display:none;">
+                  </div>
+                  <div class="upload-progress-wrap" id="progressTicketQr">
+                    <div style="font-size:11.5px; color:#e4ad57; font-weight:700;" id="progressLabelTicketQr">Uploading QR…</div>
+                    <div class="upload-progress-bar-bg"><div class="upload-progress-bar-fill" id="progressBarTicketQr"></div></div>
+                  </div>
+                  <div class="upload-error-text" id="errorTicketQr"></div>
+                  <div class="upload-preview-card" id="previewTicketQr" style="display:none;">
+                    <img src="" alt="Ticket QR Preview" class="upload-preview-thumb" id="thumbTicketQr">
+                    <div class="upload-preview-meta">
+                      <div class="upload-preview-name" id="nameTicketQr">ticket-qr.png</div>
+                      <div class="upload-preview-size" id="sizeTicketQr">0 KB</div>
+                      <span class="upload-preview-status">✓ Event QR Configured</span>
+                    </div>
+                    <div class="upload-preview-actions">
+                      <button type="button" class="btn-upload-action" id="btnReplaceTicketQr">🔄 Replace</button>
+                      <button type="button" class="btn-upload-action remove-btn" id="btnRemoveTicketQr">✕ Remove</button>
+                    </div>
+                  </div>
+                  <button type="button" class="upload-fallback-toggle" onclick="toggleFallbackUrl('TicketQr')">🔗 Or edit QR URL manually</button>
+                  <div class="upload-fallback-box" id="fallbackTicketQr">
+                    <input type="text" class="admin-input" id="evtTicketPaymentQr" placeholder="https://... or /uploads/..." style="margin-bottom:0;">
+                  </div>
+                </div>
+
+                <label class="admin-label">Payment Instructions</label>
+                <textarea class="admin-textarea" id="evtTicketPaymentInstructions" rows="2" placeholder="Scan QR or pay via UPI ID, then upload screenshot and enter 12-digit UTR."></textarea>
+
+                <label style="display:flex; align-items:center; gap:8px; cursor:pointer; color:#f7eee1; font-size:13px;">
+                  <input type="checkbox" id="evtManualVerificationEnabled" checked style="accent-color:#e4ad57;">
+                  <span>Require Manual Payment Verification (UTR + Screenshot upload)</span>
+                </label>
+              </div>
+
+              <!-- E. SALES PERIOD -->
+              <div class="panel-card" style="padding:16px; margin-bottom:0;">
+                <div class="panel-title" style="font-size:13.5px; color:#e4ad57;">E. Sales Period</div>
+                <div class="form-grid-2">
+                  <div>
+                    <label class="admin-label">Sales Opening Date &amp; Time</label>
+                    <input type="datetime-local" class="admin-input" id="evtSalesOpenAt">
+                  </div>
+                  <div>
+                    <label class="admin-label">Sales Closing Date &amp; Time</label>
+                    <input type="datetime-local" class="admin-input" id="evtSalesCloseAt">
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+
           <div class="modal-actions" style="justify-content:space-between; margin-top:16px;">
             <button type="button" class="action-btn btn-view" onclick="closeEventModal()">Cancel</button>
             <div style="display:flex; gap:10px;">
@@ -2756,6 +3040,6 @@
   </div>
 
   <script src="https://cdn.jsdelivr.net/npm/dompurify@3.2.4/dist/purify.min.js"></script>
-  <script src="/js/admin.js?v=2.0.2"></script>
+  <script src="/js/admin.js?v=2.1.0"></script>
 </body>
 </html>

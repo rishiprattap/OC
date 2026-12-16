@@ -13,6 +13,7 @@ const runPromoAndInstagramTests = require('./test_promo_and_instagram');
 const runExportTests = require('./test_export_csv');
 const runCertificateSystemTests = require('./test_certificate_system');
 const runCertEmailFlowTests = require('./test_certificate_email_flow');
+const runTicketingSystemTests = require('./test_ticketing_system');
 
 let serverInstance = null;
 
@@ -54,6 +55,7 @@ async function runMasterSuite() {
   let exportOk = false;
   let certSystemOk = false;
   let certEmailFlowOk = false;
+  let ticketingSystemOk = false;
 
   try {
     console.log('>>> [1/11] EXECUTING EMAIL, OTP & NOTIFICATION TESTS...');
@@ -101,9 +103,13 @@ async function runMasterSuite() {
     certSystemOk = await runCertificateSystemTests();
     if (!certSystemOk) allPassed = false;
 
-    console.log('>>> [11/11] EXECUTING CERTIFICATE COLLECTION EMAIL FLOW TESTS...');
+    console.log('>>> [11/12] EXECUTING CERTIFICATE COLLECTION EMAIL FLOW TESTS...');
     certEmailFlowOk = await runCertEmailFlowTests();
     if (!certEmailFlowOk) allPassed = false;
+
+    console.log('>>> [12/12] EXECUTING EVENT TICKETING SYSTEM TESTS...');
+    ticketingSystemOk = await runTicketingSystemTests();
+    if (!ticketingSystemOk) allPassed = false;
 
   } finally {
     if (serverInstance) {
@@ -128,6 +134,7 @@ async function runMasterSuite() {
   console.log(`CSV & Excel Export     : ${exportOk ? 'PASSED ✓' : 'FAILED ✗'}`);
   console.log(`Certificate System     : ${certSystemOk ? 'PASSED ✓' : 'FAILED ✗'}`);
   console.log(`Certificate Email Flow : ${certEmailFlowOk ? 'PASSED ✓' : 'FAILED ✗'}`);
+  console.log(`Event Ticketing System : ${ticketingSystemOk ? 'PASSED ✓' : 'FAILED ✗'}`);
   console.log(`Total Execution Time   : ${duration}s`);
   console.log('======================================================\n');
 

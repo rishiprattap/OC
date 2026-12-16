@@ -1,0 +1,157 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Booking Status &amp; Digital Ticket | Offstage Creators</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=Cormorant+Garamond:ital,wght@0,600;0,700;1,600;1,700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="/css/style.css">
+  <link rel="stylesheet" href="/css/forms.css">
+  <link rel="icon" href="/assets/logo.png" type="image/png">
+  <style>
+    @media print {
+      body * { visibility: hidden; }
+      #digitalTicketCard, #digitalTicketCard * { visibility: visible; }
+      #digitalTicketCard { position: absolute; left: 0; top: 0; width: 100%; border: 2px solid #000 !important; }
+      .no-print { display: none !important; }
+    }
+    .status-wrap { width: min(640px, calc(100% - 28px)); margin: 32px auto 80px; }
+    .status-card {
+      background: #141210; border: 1px solid #2a231c; border-radius: 16px; overflow: hidden;
+      box-shadow: 0 20px 50px rgba(0,0,0,0.6); margin-bottom: 24px;
+    }
+    .info-row { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 10px 0; border-bottom: 1px solid #1e1a16; font-size: 13.5px; }
+    .info-row:last-child { border-bottom: none; }
+    .info-label { color: #8e8477; }
+    .info-val { color: #f7eee1; font-weight: 700; text-align: right; word-break: break-word; }
+    .ticket-card {
+      background: linear-gradient(160deg, #181410 0%, #0d0c0a 100%);
+      border: 2px solid #e4ad57; border-radius: 18px; overflow: hidden;
+      box-shadow: 0 24px 60px rgba(0,0,0,0.75); margin-bottom: 24px;
+    }
+    .qr-box { display: inline-block; background: #fff; padding: 14px; border-radius: 12px; }
+    .qr-box img { width: 190px; height: 190px; display: block; }
+    .form-input {
+      width: 100%; box-sizing: border-box; background: #0d0c0a; border: 1px solid #2e261f;
+      color: #f7eee1; padding: 13px 14px; border-radius: 10px; font-size: 16px; min-height: 48px;
+      margin-bottom: 12px; outline: none;
+    }
+    .form-input:focus { border-color: #e4ad57; }
+    .dropzone {
+      border: 2px dashed #3a3227; border-radius: 10px; padding: 18px; text-align: center;
+      cursor: pointer; margin-bottom: 12px; background: rgba(16,14,12,0.7);
+    }
+  </style>
+</head>
+<body>
+  <div class="grain-layer"></div>
+  <header class="nav-header no-print">
+    <div class="nav-container">
+      <a class="logo-lockup" href="/">
+        <img src="/assets/logo.png" alt="Offstage Creators Logo">
+        <span>OFFSTAGE<br><b>CREATORS</b></span>
+      </a>
+      <nav class="nav-links">
+        <a href="/">Home</a>
+        <a href="/events">Events</a>
+        <a href="/gallery">Event Gallery</a>
+        <a href="/account">Account</a>
+      </nav>
+    </div>
+  </header>
+
+  <main class="status-wrap">
+    <a class="back-link no-print" href="/events">← Browse Events</a>
+
+    <div id="statusLoading" style="text-align:center; padding:60px 20px; color:#8e8477;">
+      Loading booking status…
+    </div>
+
+    <div id="statusError" style="display:none; text-align:center; padding:50px 20px;">
+      <h1 style="font-family:'Cormorant Garamond',Georgia,serif; font-size:34px; margin-bottom:10px;">Booking Not Found</h1>
+      <p id="statusErrorMsg" style="color:#a89f92; margin-bottom:20px;"></p>
+      <a href="/events" class="cta">EXPLORE EVENTS →</a>
+    </div>
+
+    <div id="statusContent" style="display:none;">
+      <div style="text-align:center; margin-bottom:24px;" class="no-print">
+        <div id="statusPillWrap" style="margin-bottom:10px;"></div>
+        <h1 style="font-family:'Cormorant Garamond',Georgia,serif; font-size:clamp(30px,5vw,46px); margin-bottom:6px;" id="statusHeading">Booking Status</h1>
+        <p style="color:#a89f92; font-size:14px;" id="statusSubheading"></p>
+      </div>
+
+      <!-- Digital Ticket Card (visible when CONFIRMED) -->
+      <div id="digitalTicketCard" class="ticket-card" style="display:none;">
+        <div style="background:#1a1510; border-bottom:1px solid rgba(228,173,87,0.3); padding:20px 22px; display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px;">
+          <div>
+            <div style="font-size:10.5px; font-weight:800; letter-spacing:0.18em; color:#e4ad57; text-transform:uppercase;">OFFSTAGE CREATORS · OFFICIAL DIGITAL PASS</div>
+            <div style="font-family:'Cormorant Garamond',Georgia,serif; font-size:26px; font-weight:700; color:#f7eee1;" id="dtEventName">—</div>
+          </div>
+          <span class="badge" style="background:rgba(110,219,140,0.16); border:1px solid #6edb8c; color:#88f0a4;" id="dtStatusBadge">VALID</span>
+        </div>
+
+        <div style="padding:22px;">
+          <div id="dtAdmitsBanner" style="background:rgba(228,173,87,0.14); border:1px solid rgba(228,173,87,0.45); color:#e4ad57; border-radius:10px; padding:10px 14px; font-size:12.5px; font-weight:800; letter-spacing:0.06em; text-align:center; margin-bottom:16px;"></div>
+
+          <div class="info-row"><span class="info-label">Ticket Holder</span><span class="info-val" id="dtHolder">—</span></div>
+          <div class="info-row" id="dtSecondRow" style="display:none;"><span class="info-label">Second Attendee</span><span class="info-val" id="dtSecond">—</span></div>
+          <div class="info-row"><span class="info-label">Ticket Type</span><span class="info-val" id="dtType">—</span></div>
+          <div class="info-row"><span class="info-label">Ticket ID</span><span class="info-val" style="font-family:monospace; color:#e4ad57;" id="dtTicketId">—</span></div>
+          <div class="info-row"><span class="info-label">Booking ID</span><span class="info-val" style="font-family:monospace;" id="dtBookingId">—</span></div>
+          <div class="info-row"><span class="info-label">Date &amp; Time</span><span class="info-val" id="dtDateTime">—</span></div>
+          <div class="info-row"><span class="info-label">Venue</span><span class="info-val" id="dtVenue">—</span></div>
+
+          <div style="text-align:center; margin-top:22px; padding-top:20px; border-top:1px dashed #2a231c;">
+            <div class="qr-box"><img id="dtQrImg" src="" alt="Ticket Entry QR Code"></div>
+            <div style="font-family:monospace; font-size:12px; color:#8e8477; margin-top:10px;" id="dtQrCaption">—</div>
+          </div>
+
+          <div class="no-print" style="text-align:center; margin-top:18px; display:flex; gap:10px; justify-content:center; flex-wrap:wrap;">
+            <button type="button" class="cta" onclick="window.print()" style="min-height:46px;">🖨️ PRINT / SAVE PDF TICKET</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- Booking Summary Card -->
+      <div class="status-card no-print">
+        <div style="background:#181410; border-bottom:1px solid #2a231c; padding:16px 20px; display:flex; justify-content:space-between; align-items:center;">
+          <strong style="font-size:14px; color:#f7eee1;">Booking Summary</strong>
+          <span style="font-family:monospace; color:#e4ad57; font-weight:800;" id="bsBookingId">—</span>
+        </div>
+        <div style="padding:18px 20px;">
+          <div class="info-row"><span class="info-label">Event</span><span class="info-val" id="bsEvent">—</span></div>
+          <div class="info-row"><span class="info-label">Name</span><span class="info-val" id="bsName">—</span></div>
+          <div class="info-row"><span class="info-label">Pass &amp; Qty</span><span class="info-val" id="bsPass">—</span></div>
+          <div class="info-row"><span class="info-label">Amount</span><span class="info-val" style="color:#e4ad57;" id="bsAmount">—</span></div>
+          <div class="info-row"><span class="info-label">Coming to See</span><span class="info-val" id="bsPerformers">—</span></div>
+          <div class="info-row"><span class="info-label">UTR</span><span class="info-val" style="font-family:monospace;" id="bsUtr">—</span></div>
+          <div class="info-row"><span class="info-label">Payment Status</span><span class="info-val" id="bsPaymentStatus">—</span></div>
+        </div>
+      </div>
+
+      <!-- Rejection & Resubmission Card -->
+      <div id="resubmitCard" class="status-card no-print" style="display:none; border-color:#e26947;">
+        <div style="padding:20px;">
+          <h3 style="color:#ff9e85; margin:0 0 8px;">Payment Verification Rejected</h3>
+          <p id="rejectionReasonBox" style="color:#dfd4c4; font-size:13.5px; margin-bottom:16px;"></p>
+
+          <div id="resubmitFormWrap" style="display:none; border-top:1px solid #2a231c; padding-top:16px;">
+            <h4 style="color:#e4ad57; margin:0 0 10px;">Resubmit Payment Proof</h4>
+            <div id="resubmitAlert" style="display:none; padding:10px 12px; border-radius:8px; margin-bottom:12px; font-size:13px;"></div>
+            <input type="text" class="form-input" id="resubmitUtr" placeholder="Enter new UPI Transaction ID / UTR">
+            <div class="dropzone" id="resubmitDropzone">
+              <div style="font-size:13px; font-weight:700; color:#f7eee1;" id="resubmitFileLabel">Tap to select payment screenshot (JPG, PNG, WebP)</div>
+              <input type="file" id="resubmitFileInput" accept="image/jpeg,image/png,image/webp,image/jpg" style="display:none;">
+            </div>
+            <button type="button" class="cta" id="btnResubmitProof" style="width:100%; min-height:48px;">RESUBMIT PAYMENT PROOF →</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </main>
+
+  <script src="/js/booking-status.js"></script>
+</body>
+</html>

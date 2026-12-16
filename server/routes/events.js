@@ -5,6 +5,7 @@
 const express = require('express');
 const router = express.Router();
 const { getActiveEvent, getEventBySlug, listEvents, all } = require('../db');
+const ticketingDb = require('../services/ticketingDb');
 
 // Ensure no-cache on all public dynamic events endpoints so updates reflect immediately
 router.use((req, res, next) => {
@@ -162,6 +163,33 @@ function formatEventPublic(evt) {
   };
 }
 
+async function attachTicketingPublic(formattedEvt) {
+  if (!formattedEvt || !formattedEvt.slug) return formattedEvt;
+  try {
+    const tCfg = await ticketingDb.getEventTicketingConfig(formattedEvt.slug);
+    const enabledTypes = (tCfg.ticketTypes || []).filter(t => t.enabled);
+    const prices = enabledTypes.map(t => Number(t.price || 0)).filter(p => p >= 0);
+    formattedEvt.ticketing = {
+      enabled: Boolean(tCfg.enabled),
+      isAvailable: Boolean(tCfg.availability?.isAvailable),
+      salesStatus: tCfg.availability?.status || 'DISABLED',
+      availabilityReason: tCfg.availability?.reason || '',
+      remainingInventory: tCfg.availability?.remainingInventory || 0,
+      startingPrice: prices.length > 0 ? Math.min(...prices) : null,
+      ticketTypes: enabledTypes.map(t => ({
+        typeKey: t.typeKey,
+        name: t.name,
+        price: t.price,
+        remainingQuantity: t.remainingQuantity,
+        admitsCount: t.admitsCount
+      }))
+    };
+  } catch (_) {
+    formattedEvt.ticketing = { enabled: false, isAvailable: false, salesStatus: 'DISABLED' };
+  }
+  return formattedEvt;
+}
+
 // GET /api/events/active — Returns the currently active event
 router.get('/active', async (req, res) => {
   try {
@@ -169,9 +197,10 @@ router.get('/active', async (req, res) => {
     if (!active) {
       return res.status(404).json({ success: false, error: 'No active event configured.' });
     }
+    const formatted = await attachTicketingPublic(formatEventPublic(active));
     return res.json({
       success: true,
-      event: formatEventPublic(active)
+      event: formatted
     });
   } catch (err) {
     console.error('[Events] Error in GET /api/events/active:', err);
@@ -186,10 +215,11 @@ router.get('/', async (req, res) => {
     const filter = { isPublished: true };
     if (status) filter.status = status;
     const events = await listEvents(filter);
+    const enriched = await Promise.all(events.map(e => attachTicketingPublic(formatEventPublic(e))));
     return res.json({
       success: true,
-      count: events.length,
-      events: events.map(formatEventPublic)
+      count: enriched.length,
+      events: enriched
     });
   } catch (err) {
     console.error('[Events] Error in GET /api/events:', err);
@@ -201,10 +231,11 @@ router.get('/', async (req, res) => {
 router.get('/all', async (req, res) => {
   try {
     const events = await listEvents({});
+    const enriched = await Promise.all(events.map(e => attachTicketingPublic(formatEventPublic(e))));
     return res.json({
       success: true,
-      count: events.length,
-      events: events.map(formatEventPublic)
+      count: enriched.length,
+      events: enriched
     });
   } catch (err) {
     console.error('[Events] Error in GET /api/events/all:', err);
@@ -218,15 +249,17 @@ router.get('/:slug', async (req, res) => {
     const { slug } = req.params;
     if (slug === 'active') {
       const active = await getActiveEvent();
-      return res.json({ success: true, event: formatEventPublic(active) });
+      const formatted = await attachTicketingPublic(formatEventPublic(active));
+      return res.json({ success: true, event: formatted });
     }
     const evt = await getEventBySlug(slug);
     if (!evt) {
       return res.status(404).json({ success: false, error: 'Event not found.' });
     }
+    const formatted = await attachTicketingPublic(formatEventPublic(evt));
     return res.json({
       success: true,
-      event: formatEventPublic(evt)
+      event: formatted
     });
   } catch (err) {
     console.error(`[Events] Error in GET /api/events/${req.params.slug}:`, err);
@@ -269,3 +302,4 @@ router.get('/:slug/gallery', async (req, res) => {
 
 module.exports = router;
 module.exports.formatEventPublic = formatEventPublic;
+module.exports.attachTicketingPublic = attachTicketingPublic;

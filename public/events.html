@@ -866,16 +866,25 @@
 
           // Buttons
           let actionBtns = '';
+          const hasTicketing = Boolean(evt.ticketing && evt.ticketing.enabled);
+          const bookPassHtml = hasTicketing
+            ? `<a class="btn-action" href="/event/${encodeURIComponent(evt.slug)}/book" style="background:#e4ad57; color:#0d0c0a; font-weight:800; border:none;">
+                 ${evt.ticketing.salesStatus === 'SOLD_OUT' ? 'Passes Sold Out' : 'Book Your Pass →'}
+               </a>`
+            : '';
+
           if (open) {
             if (evt.registrationProvider === 'external' && evt.externalRegistrationUrl) {
               const platform = evt.externalPlatformName || 'BookMyShow';
               actionBtns = `
+                ${bookPassHtml}
                 <a class="btn-action btn-primary" href="${evt.externalRegistrationUrl}" target="_blank" rel="noopener">
                   Book on ${platform} ↗
                 </a>
               `;
             } else {
               actionBtns = `
+                ${bookPassHtml}
                 <a class="btn-action btn-primary" href="/register?event=${encodeURIComponent(evt.slug)}">
                   Register as Artist →
                 </a>
@@ -893,7 +902,7 @@
               </div>
             `;
           } else {
-            actionBtns = `
+            actionBtns = bookPassHtml || `
               <span class="btn-action btn-secondary" style="opacity: 0.65; cursor: default;">
                 Registration Closed
               </span>

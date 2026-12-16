@@ -253,7 +253,14 @@ function loadLocalStore() {
     emailCampaigns: [],
     users: [],
     passwordResets: [],
-    promoCodes: []
+    promoCodes: [],
+    eventTicketConfigs: [],
+    eventTicketTypes: [],
+    ticketBookings: [],
+    ticketBookingPerformers: [],
+    issuedTickets: [],
+    ticketValidationLogs: [],
+    ticketMediaFiles: []
   };
 
   try {
@@ -302,7 +309,14 @@ function loadLocalStore() {
           ...u
         })),
         passwordResets: parsed.passwordResets || [],
-        promoCodes: parsed.promoCodes || []
+        promoCodes: parsed.promoCodes || [],
+        eventTicketConfigs: parsed.eventTicketConfigs || [],
+        eventTicketTypes: parsed.eventTicketTypes || [],
+        ticketBookings: parsed.ticketBookings || [],
+        ticketBookingPerformers: parsed.ticketBookingPerformers || [],
+        issuedTickets: parsed.issuedTickets || [],
+        ticketValidationLogs: parsed.ticketValidationLogs || [],
+        ticketMediaFiles: parsed.ticketMediaFiles || []
       };
     }
   } catch (err) {
@@ -2251,6 +2265,19 @@ const initSchema = async () => {
     await rawRun(`CREATE INDEX IF NOT EXISTS idx_gallery_published ON gallery_images(is_published)`);
     await rawRun(`CREATE INDEX IF NOT EXISTS idx_gallery_order ON gallery_images(display_order)`);
 
+    // ── Event Ticketing System Tables ─────────────────────────────────────────
+    const ticketingMigrationPath = path.join(__dirname, 'migrations', '001_ticketing_schema.sql');
+    if (fs.existsSync(ticketingMigrationPath)) {
+      const migrationSql = fs.readFileSync(ticketingMigrationPath, 'utf8');
+      const statements = migrationSql
+        .split(';')
+        .map(s => s.trim())
+        .filter(s => s && !s.startsWith('--'));
+      for (const stmt of statements) {
+        await rawRun(stmt);
+      }
+    }
+
     console.log('✓ Database schema initialized with multi-event support.');
   } catch (err) {
     console.warn('[DB] Database schema initialization notice (offline fallback active):', err.message);
@@ -2323,12 +2350,21 @@ async function setSetting(key, value) {
   return value;
 }
 
+function getLocalStore() {
+  syncLocalStore();
+  return localStore;
+}
+
 module.exports = {
   pool,
   run,
   get,
   all,
   rawRun,
+  ensureSchema,
+  getLocalStore,
+  saveLocalStore,
+  syncLocalStore,
   getSetting,
   setSetting,
   getActiveEvent,

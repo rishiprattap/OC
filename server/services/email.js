@@ -1014,6 +1014,315 @@ async function sendAccountVerificationEmail({ email, name, otp, expiryMinutes = 
   });
 }
 
+/**
+ * ─── Ticket Booking Email Templates ────────────────────────────────────────────
+ */
+
+function formatBookingEventMeta(event = {}) {
+  return {
+    title: event.title || event.name || 'Offstage Creators Event',
+    date: event.event_date || event.date || 'TBA',
+    time: event.start_time
+      ? (event.end_time ? `${event.start_time} – ${event.end_time}` : event.start_time)
+      : (event.time || ''),
+    venue: event.venue_name || event.venue || 'Venue TBA'
+  };
+}
+
+/**
+ * 1. Booking Received Email (sent immediately after booking submission)
+ */
+async function sendTicketBookingReceivedEmail({ booking, event = {} }) {
+  const appUrl = config.APP_URL;
+  const ev = formatBookingEventMeta(event);
+  const statusUrl = `${appUrl}/booking-status/${encodeURIComponent(booking.status_token)}`;
+  const performers = Array.isArray(booking.selectedPerformers)
+    ? booking.selectedPerformers.join(', ')
+    : (booking.selected_performers_json ? (() => { try { return JSON.parse(booking.selected_performers_json).join(', '); } catch (_) { return ''; } })() : '');
+
+  const subject = `Booking Received (${booking.booking_id}) — ${ev.title} | Offstage Creators`;
+  const preheader = `We received your booking ${booking.booking_id} for ${ev.title}. Payment verification is in progress.`;
+
+  const bodyContent = `
+    <div class="status-badge badge-pending">Payment Pending Verification</div>
+    <h2 style="margin:0 0 12px; font-size:22px; font-weight:700; color:#f7eee1;">Booking Received! 🎟️</h2>
+    <p>Hi <strong>${escapeHtml(booking.customer_name)}</strong>,</p>
+    <p>Thank you for booking your pass for <strong>${escapeHtml(ev.title)}</strong>. Your payment proof has been received and is currently under verification by our team.</p>
+
+    <table width="100%" cellpadding="8" cellspacing="0" style="margin: 16px 0; border: 1px solid #2a231c; border-radius: 8px; background: #0e0c0a;">
+      <tr style="border-bottom: 1px solid #1e1a16;">
+        <td style="color:#8e8477; font-size:13px;">Booking ID</td>
+        <td align="right" style="color:#e4ad57; font-family:monospace; font-weight:800; font-size:15px;">${escapeHtml(booking.booking_id)}</td>
+      </tr>
+      <tr style="border-bottom: 1px solid #1e1a16;">
+        <td style="color:#8e8477; font-size:13px;">Pass Type</td>
+        <td align="right" style="color:#f7eee1; font-weight:600; font-size:13px;">${escapeHtml(booking.ticket_type_name)} × ${Number(booking.quantity || 1)}</td>
+      </tr>
+      <tr style="border-bottom: 1px solid #1e1a16;">
+        <td style="color:#8e8477; font-size:13px;">Amount Paid</td>
+        <td align="right" style="color:#e4ad57; font-weight:700; font-size:14px;">₹${Number(booking.total_amount || 0).toLocaleString('en-IN')}</td>
+      </tr>
+      ${booking.utr_number ? `
+      <tr style="border-bottom: 1px solid #1e1a16;">
+        <td style="color:#8e8477; font-size:13px;">UPI Reference (UTR)</td>
+        <td align="right" style="color:#f7eee1; font-family:monospace; font-size:13px;">${escapeHtml(booking.utr_number)}</td>
+      </tr>` : ''}
+      ${performers ? `
+      <tr style="border-bottom: 1px solid #1e1a16;">
+        <td style="color:#8e8477; font-size:13px;">Coming to See</td>
+        <td align="right" style="color:#f7eee1; font-size:13px;">${escapeHtml(performers)}</td>
+      </tr>` : ''}
+      <tr style="border-bottom: 1px solid #1e1a16;">
+        <td style="color:#8e8477; font-size:13px;">Event Schedule</td>
+        <td align="right" style="color:#f7eee1; font-size:13px;">${escapeHtml(ev.date)}${ev.time ? ` · ${escapeHtml(ev.time)}` : ''}</td>
+      </tr>
+      <tr>
+        <td style="color:#8e8477; font-size:13px;">Venue</td>
+        <td align="right" style="color:#f7eee1; font-size:13px;">${escapeHtml(ev.venue)}</td>
+      </tr>
+    </table>
+
+    <p style="color:#cfc5b6; font-size:13px; line-height:1.6;">
+      Once our team verifies your payment, your official <strong>Digital Entry Ticket &amp; QR Code</strong> will be issued and emailed to you.
+    </p>
+
+    <div style="text-align:center; margin:24px 0 16px;">
+      <a href="${statusUrl}" class="cta-btn">TRACK BOOKING STATUS →</a>
+    </div>
+
+    <p class="muted">
+      Need help? Contact us at <a href="mailto:support@offstagecreators.in">support@offstagecreators.in</a>.
+    </p>
+  `;
+
+  const html = emailWrapper({ title: subject, preheader, bodyContent });
+  const text = `Hi ${booking.customer_name},\n\nYour booking ${booking.booking_id} for ${ev.title} has been received and is pending payment verification.\nPass: ${booking.ticket_type_name} x ${booking.quantity}\nAmount: ₹${booking.total_amount}\n\nTrack your booking status: ${statusUrl}`;
+
+  return sendEmail({
+    to: booking.customer_email,
+    subject,
+    html,
+    text,
+    emailCategory: 'REGISTRATION',
+    emailType: 'TICKET_BOOKING_RECEIVED',
+    registrationId: booking.booking_id
+  });
+}
+
+/**
+ * 2. Payment Approved Email
+ */
+async function sendTicketPaymentApprovedEmail({ booking, ticket, event = {} }) {
+  const appUrl = config.APP_URL;
+  const ev = formatBookingEventMeta(event);
+  const statusUrl = `${appUrl}/booking-status/${encodeURIComponent(booking.status_token)}`;
+  const subject = `Payment Approved — ${booking.booking_id} | Offstage Creators`;
+  const preheader = `Your payment of ₹${booking.total_amount} for ${ev.title} has been verified and approved.`;
+
+  const bodyContent = `
+    <div class="status-badge badge-approved">✓ Payment Verified &amp; Approved</div>
+    <h2 style="margin:0 0 12px; font-size:22px; font-weight:700; color:#f7eee1;">Payment Confirmed! ✦</h2>
+    <p>Hi <strong>${escapeHtml(booking.customer_name)}</strong>,</p>
+    <p>Your payment of <strong>₹${Number(booking.total_amount || 0).toLocaleString('en-IN')}</strong> for <strong>${escapeHtml(ev.title)}</strong> has been verified and approved.</p>
+
+    <table width="100%" cellpadding="8" cellspacing="0" style="margin: 16px 0; border: 1px solid #2a231c; border-radius: 8px; background: #0e0c0a;">
+      <tr style="border-bottom: 1px solid #1e1a16;">
+        <td style="color:#8e8477; font-size:13px;">Booking ID</td>
+        <td align="right" style="color:#e4ad57; font-family:monospace; font-weight:800;">${escapeHtml(booking.booking_id)}</td>
+      </tr>
+      ${ticket?.ticket_id ? `
+      <tr style="border-bottom: 1px solid #1e1a16;">
+        <td style="color:#8e8477; font-size:13px;">Ticket ID</td>
+        <td align="right" style="color:#6edb8c; font-family:monospace; font-weight:800;">${escapeHtml(ticket.ticket_id)}</td>
+      </tr>` : ''}
+      <tr>
+        <td style="color:#8e8477; font-size:13px;">Pass</td>
+        <td align="right" style="color:#f7eee1; font-weight:600;">${escapeHtml(booking.ticket_type_name)} × ${Number(booking.quantity || 1)}</td>
+      </tr>
+    </table>
+
+    <div style="text-align:center; margin:24px 0 16px;">
+      <a href="${statusUrl}" class="cta-btn">VIEW DIGITAL TICKET →</a>
+    </div>
+  `;
+
+  const html = emailWrapper({ title: subject, preheader, bodyContent });
+  const text = `Hi ${booking.customer_name},\n\nYour payment for ${ev.title} (Booking ID: ${booking.booking_id}) has been approved.\nView your ticket: ${statusUrl}`;
+
+  return sendEmail({
+    to: booking.customer_email,
+    subject,
+    html,
+    text,
+    emailCategory: 'REGISTRATION',
+    emailType: 'TICKET_PAYMENT_APPROVED',
+    registrationId: booking.booking_id
+  });
+}
+
+/**
+ * 3. Digital Ticket Issued Email (with QR code attachment & couple pass admit details)
+ */
+async function sendDigitalTicketIssuedEmail({ booking, ticket, event = {}, qrBuffer = null }) {
+  const appUrl = config.APP_URL;
+  const ev = formatBookingEventMeta(event);
+  const statusUrl = `${appUrl}/booking-status/${encodeURIComponent(booking.status_token)}`;
+  const verifyUrl = `${appUrl}/ticket/verify/${encodeURIComponent(ticket.validation_token)}`;
+  const isCouple = ticket.ticket_type_key === 'couple' || Number(ticket.admits_count) >= 2;
+  const totalAdmits = Number(ticket.quantity || 1) * Number(ticket.admits_count || (isCouple ? 2 : 1));
+
+  const subject = `Your Official Digital Ticket — ${ticket.ticket_id} | ${ev.title}`;
+  const preheader = `Here is your official digital pass (${ticket.ticket_id}) for ${ev.title}.`;
+
+  const bodyContent = `
+    <div class="status-badge badge-approved">🎟️ Official Digital Ticket Issued</div>
+    <h2 style="margin:0 0 12px; font-size:24px; font-weight:700; color:#f7eee1;">${escapeHtml(ev.title)}</h2>
+    <p>Hi <strong>${escapeHtml(booking.customer_name)}</strong>,</p>
+    <p>Your digital pass is ready! Present the attached QR code (or open your ticket link below) at the venue check-in desk.</p>
+
+    <div style="background:#0a0908; border:2px solid #e4ad57; border-radius:12px; padding:22px; margin:20px 0;">
+      <div style="font-size:11px; font-weight:800; letter-spacing:0.18em; color:#e4ad57; text-transform:uppercase; margin-bottom:6px;">OFFSTAGE CREATORS · OFFICIAL PASS</div>
+      <div style="font-size:20px; font-weight:800; color:#f7eee1; margin-bottom:4px;">${escapeHtml(ticket.ticket_type_name)} × ${Number(ticket.quantity || 1)}</div>
+      <div style="display:inline-block; background:rgba(110,219,140,0.14); border:1px solid rgba(110,219,140,0.4); color:#88f0a4; padding:4px 10px; border-radius:100px; font-size:11px; font-weight:800; letter-spacing:0.06em; margin-bottom:14px;">
+        ${isCouple ? `ADMITS 2 ATTENDEES PER PASS · TOTAL ADMITS: ${totalAdmits}` : `ADMITS ${totalAdmits} ATTENDEE${totalAdmits > 1 ? 'S' : ''}`}
+      </div>
+
+      <table width="100%" cellpadding="7" cellspacing="0" style="border-top:1px solid #2a231c;">
+        <tr style="border-bottom: 1px solid #1e1a16;">
+          <td style="color:#8e8477; font-size:12.5px;">Ticket Holder</td>
+          <td align="right" style="color:#f7eee1; font-weight:700; font-size:13px;">${escapeHtml(booking.customer_name)}${booking.second_attendee_name ? ` &amp; ${escapeHtml(booking.second_attendee_name)}` : ''}</td>
+        </tr>
+        <tr style="border-bottom: 1px solid #1e1a16;">
+          <td style="color:#8e8477; font-size:12.5px;">Ticket ID</td>
+          <td align="right" style="color:#e4ad57; font-family:monospace; font-weight:800; font-size:14px;">${escapeHtml(ticket.ticket_id)}</td>
+        </tr>
+        <tr style="border-bottom: 1px solid #1e1a16;">
+          <td style="color:#8e8477; font-size:12.5px;">Booking ID</td>
+          <td align="right" style="color:#d5cbbd; font-family:monospace; font-size:12.5px;">${escapeHtml(booking.booking_id)}</td>
+        </tr>
+        <tr style="border-bottom: 1px solid #1e1a16;">
+          <td style="color:#8e8477; font-size:12.5px;">Event Date &amp; Time</td>
+          <td align="right" style="color:#f7eee1; font-size:13px;">${escapeHtml(ev.date)}${ev.time ? ` · ${escapeHtml(ev.time)}` : ''}</td>
+        </tr>
+        <tr>
+          <td style="color:#8e8477; font-size:12.5px;">Venue</td>
+          <td align="right" style="color:#f7eee1; font-size:13px;">${escapeHtml(ev.venue)}</td>
+        </tr>
+      </table>
+    </div>
+
+    <div style="text-align:center; margin:24px 0 16px;">
+      <a href="${statusUrl}" class="cta-btn">OPEN DIGITAL PASS &amp; QR →</a>
+    </div>
+    <p style="text-align:center; font-size:12px; color:#8e8477;">
+      Direct Ticket Verification Link: <a href="${verifyUrl}" style="color:#e4ad57;">Verify Ticket</a>
+    </p>
+  `;
+
+  const html = emailWrapper({ title: subject, preheader, bodyContent });
+  const text = `Hi ${booking.customer_name},\n\nYour official digital ticket for ${ev.title} is issued!\nTicket ID: ${ticket.ticket_id}\nBooking ID: ${booking.booking_id}\nPass: ${ticket.ticket_type_name} x ${ticket.quantity} (${isCouple ? 'Admits 2 Attendees per pass' : `Admits ${totalAdmits}`})\nDate: ${ev.date} ${ev.time}\nVenue: ${ev.venue}\n\nOpen Digital Pass: ${statusUrl}\nVerify Ticket: ${verifyUrl}`;
+
+  const attachments = qrBuffer ? [{
+    filename: `ticket-qr-${ticket.ticket_id}.png`,
+    content: qrBuffer,
+    contentType: 'image/png'
+  }] : [];
+
+  return sendEmail({
+    to: booking.customer_email,
+    subject,
+    html,
+    text,
+    emailCategory: 'REGISTRATION',
+    emailType: 'TICKET_ISSUED',
+    registrationId: booking.booking_id,
+    attachments
+  });
+}
+
+/**
+ * 4. Payment Rejected Email
+ */
+async function sendTicketPaymentRejectedEmail({ booking, event = {}, reason = '', allowResubmit = false }) {
+  const appUrl = config.APP_URL;
+  const ev = formatBookingEventMeta(event);
+  const statusUrl = `${appUrl}/booking-status/${encodeURIComponent(booking.status_token)}`;
+  const subject = `Payment Update Required — ${booking.booking_id} | Offstage Creators`;
+  const preheader = `Action required regarding your ticket booking ${booking.booking_id} for ${ev.title}.`;
+
+  const bodyContent = `
+    <div class="status-badge badge-rejected">Payment Not Verified</div>
+    <h2 style="margin:0 0 12px; font-size:22px; font-weight:700; color:#f7eee1;">Payment Verification Update</h2>
+    <p>Hi <strong>${escapeHtml(booking.customer_name)}</strong>,</p>
+    <p>We could not verify the payment proof submitted for your booking <strong>${escapeHtml(booking.booking_id)}</strong> (${escapeHtml(ev.title)}).</p>
+
+    ${reason ? `
+    <div style="background:#0e0c0a; border:1px solid #2a231c; border-radius:8px; padding:16px 20px; margin:18px 0; font-size:13px;">
+      <strong style="color:#8e8477;">Reason:</strong><br>
+      <span style="color:#f7eee1; margin-top:4px; display:inline-block;">${escapeHtml(reason)}</span>
+    </div>` : ''}
+
+    ${allowResubmit ? `
+    <p style="color:#cfc5b6; font-size:13px; line-height:1.6;">
+      The organizer has enabled <strong>payment proof resubmission</strong> for your booking. Click below to upload a clear screenshot and valid UTR:
+    </p>
+    <div style="text-align:center; margin:20px 0 16px;">
+      <a href="${statusUrl}" class="cta-btn">RESUBMIT PAYMENT PROOF →</a>
+    </div>` : `
+    <p class="muted">
+      If you believe this was an error, please reply or reach us at <a href="mailto:support@offstagecreators.in">support@offstagecreators.in</a> with your booking ID <strong>${escapeHtml(booking.booking_id)}</strong>.
+    </p>`}
+  `;
+
+  const html = emailWrapper({ title: subject, preheader, bodyContent });
+  const text = `Hi ${booking.customer_name},\n\nWe could not verify the payment proof for booking ${booking.booking_id} (${ev.title}).\n${reason ? `Reason: ${reason}\n` : ''}${allowResubmit ? `\nYou can resubmit payment proof here: ${statusUrl}` : ''}`;
+
+  return sendEmail({
+    to: booking.customer_email,
+    subject,
+    html,
+    text,
+    emailCategory: 'REGISTRATION',
+    emailType: 'TICKET_PAYMENT_REJECTED',
+    registrationId: booking.booking_id
+  });
+}
+
+/**
+ * 5. Payment Proof Resubmitted Acknowledgement Email
+ */
+async function sendTicketProofResubmittedEmail({ booking, event = {} }) {
+  const appUrl = config.APP_URL;
+  const ev = formatBookingEventMeta(event);
+  const statusUrl = `${appUrl}/booking-status/${encodeURIComponent(booking.status_token)}`;
+  const subject = `Payment Proof Resubmitted — ${booking.booking_id} | Offstage Creators`;
+  const preheader = `We received your updated payment proof for ${booking.booking_id}.`;
+
+  const bodyContent = `
+    <div class="status-badge badge-pending">Updated Proof Under Review</div>
+    <h2 style="margin:0 0 12px; font-size:22px; font-weight:700; color:#f7eee1;">Payment Proof Resubmitted ✓</h2>
+    <p>Hi <strong>${escapeHtml(booking.customer_name)}</strong>,</p>
+    <p>We have received your updated payment proof for <strong>${escapeHtml(ev.title)}</strong> (Booking ID: <strong style="color:#e4ad57;">${escapeHtml(booking.booking_id)}</strong>, UTR: <strong style="font-family:monospace;">${escapeHtml(booking.utr_number || '')}</strong>).</p>
+    <p style="color:#cfc5b6; font-size:13px;">Our team will review it shortly and issue your digital ticket upon approval.</p>
+    <div style="text-align:center; margin:24px 0 16px;">
+      <a href="${statusUrl}" class="cta-btn">TRACK BOOKING STATUS →</a>
+    </div>
+  `;
+
+  const html = emailWrapper({ title: subject, preheader, bodyContent });
+  const text = `Hi ${booking.customer_name},\n\nYour updated payment proof for booking ${booking.booking_id} (UTR: ${booking.utr_number}) has been received and is under verification.\nTrack status: ${statusUrl}`;
+
+  return sendEmail({
+    to: booking.customer_email,
+    subject,
+    html,
+    text,
+    emailCategory: 'REGISTRATION',
+    emailType: 'TICKET_PROOF_RESUBMITTED',
+    registrationId: booking.booking_id
+  });
+}
+
 module.exports = {
   sendEmail,
   sendOTPEmail,
@@ -1026,6 +1335,11 @@ module.exports = {
   sendMeetEmail,
   sendPasswordResetEmail,
   sendAccountVerificationEmail,
+  sendTicketBookingReceivedEmail,
+  sendTicketPaymentApprovedEmail,
+  sendDigitalTicketIssuedEmail,
+  sendTicketPaymentRejectedEmail,
+  sendTicketProofResubmittedEmail,
   checkDomainStatus,
   isEmailUnsubscribed,
   emailWrapper,

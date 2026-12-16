@@ -9,6 +9,8 @@ const fs = require('fs');
 const multer = require('multer');
 const { run, get, all, getEventBySlug } = require('../db');
 const config = require('../config');
+const ticketingDb = require('../services/ticketingDb');
+const storageService = require('../services/storage');
 
 const isVercel = Boolean(process.env.VERCEL || process.env.NOW_REGION);
 const uploadDir = isVercel ? path.join('/tmp', 'uploads', 'event-assets') : path.join(__dirname, '..', '..', 'uploads', 'event-assets');
@@ -174,10 +176,11 @@ router.get('/', async (req, res) => {
     
     // Attach registration counts for each event
     const results = await Promise.all(events.map(async (evt) => {
-      const [totalReg, pendingReg, approvedReg] = await Promise.all([
+      const [totalReg, pendingReg, approvedReg, ticketing] = await Promise.all([
         get(`SELECT COUNT(*) as c FROM registrations WHERE event_id = ?`, [evt.slug]),
         get(`SELECT COUNT(*) as c FROM registrations WHERE event_id = ? AND reg_status = 'PENDING_VERIFICATION'`, [evt.slug]),
-        get(`SELECT COUNT(*) as c FROM registrations WHERE event_id = ? AND reg_status = 'APPROVED'`, [evt.slug])
+        get(`SELECT COUNT(*) as c FROM registrations WHERE event_id = ? AND reg_status = 'APPROVED'`, [evt.slug]),
+        ticketingDb.getEventTicketingConfig(evt.slug).catch(() => null)
       ]);
 
       let allowedCategories = [];
@@ -244,6 +247,7 @@ router.get('/', async (req, res) => {
         registrationCount: totalReg?.c || 0,
         pendingCount: pendingReg?.c || 0,
         approvedCount: approvedReg?.c || 0,
+        ticketing,
         stats: {
           total: totalReg?.c || 0,
           pending: pendingReg?.c || 0,
@@ -290,6 +294,18 @@ router.post('/upload', (req, res) => {
 
       const assetType = String(req.body.assetType || req.query.assetType || 'asset').toLowerCase();
       const eventId = String(req.body.eventId || req.body.slug || req.query.eventId || '').trim();
+
+      if (assetType === 'ticket_qr' && req.files.length === 1) {
+        const f = req.files[0];
+        const buffer = f.buffer || fs.readFileSync(f.path);
+        const savedQr = await storageService.savePublicEventQr({ ...f, buffer }, eventId || 'event');
+        return res.json({
+          success: true,
+          message: 'Ticket payment QR uploaded successfully.',
+          file: savedQr,
+          ...savedQr
+        });
+      }
 
       const processed = req.files.map(f => processUploadedFile(f, assetType));
 
@@ -445,9 +461,10 @@ router.get('/:slug', async (req, res) => {
         : (evt.other_links || {});
     } catch (_) {}
 
-    const [totalReg, approvedReg] = await Promise.all([
+    const [totalReg, approvedReg, ticketing] = await Promise.all([
       get(`SELECT COUNT(*) as c FROM registrations WHERE event_id = ?`, [evt.slug]),
-      get(`SELECT COUNT(*) as c FROM registrations WHERE event_id = ? AND reg_status = 'APPROVED'`, [evt.slug])
+      get(`SELECT COUNT(*) as c FROM registrations WHERE event_id = ? AND reg_status = 'APPROVED'`, [evt.slug]),
+      ticketingDb.getEventTicketingConfig(evt.slug).catch(() => null)
     ]);
 
     const media = resolveEventMedia(evt);
@@ -498,6 +515,7 @@ router.get('/:slug', async (req, res) => {
         otherLinks,
         registrationCount: totalReg?.c || 0,
         approvedCount: approvedReg?.c || 0,
+        ticketing,
         stats: {
           total: totalReg?.c || 0,
           approved: approvedReg?.c || 0
@@ -633,11 +651,16 @@ router.post('/', async (req, res) => {
       ]
     );
 
+    if (b.ticketing && typeof b.ticketing === 'object') {
+      await ticketingDb.upsertEventTicketingConfig(slug, b.ticketing);
+    }
+
     const created = await getEventBySlug(slug);
+    const ticketing = await ticketingDb.getEventTicketingConfig(slug).catch(() => null);
     return res.status(201).json({
       success: true,
       message: 'Event created successfully.',
-      event: created
+      event: { ...created, ticketing }
     });
 
   } catch (err) {
@@ -792,8 +815,13 @@ router.put('/:slug', async (req, res) => {
       ]
     );
 
+    if (b.ticketing && typeof b.ticketing === 'object') {
+      await ticketingDb.upsertEventTicketingConfig(existing.slug, b.ticketing);
+    }
+
     const updated = await getEventBySlug(existing.slug);
-    return res.json({ success: true, message: 'Event updated successfully.', event: updated });
+    const ticketing = await ticketingDb.getEventTicketingConfig(existing.slug).catch(() => null);
+    return res.json({ success: true, message: 'Event updated successfully.', event: { ...updated, ticketing } });
   } catch (err) {
     console.error('[Admin Events] Update error:', err);
     return res.status(500).json({ success: false, error: 'Failed to update event.' });
@@ -871,6 +899,14 @@ router.post('/:slug/duplicate', async (req, res) => {
         now, now
       ]
     );
+
+    // Duplicate ticketing config if present (without copying bookings)
+    try {
+      const srcTicketing = await ticketingDb.getEventTicketingConfig(src.slug);
+      if (srcTicketing && srcTicketing.enabled) {
+        await ticketingDb.upsertEventTicketingConfig(newSlug, srcTicketing);
+      }
+    } catch (_) {}
 
     const duplicated = await getEventBySlug(newSlug);
     return res.status(201).json({

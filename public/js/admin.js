@@ -239,6 +239,8 @@
     activeAdminEventId = slug || '';
     const regFilter = document.getElementById('regEventFilter');
     if (regFilter) regFilter.value = activeAdminEventId;
+    const tsFilter = document.getElementById('tsEventFilter');
+    if (tsFilter) tsFilter.value = activeAdminEventId;
     const certFilter = document.getElementById('certEventFilter');
     if (certFilter) certFilter.value = activeAdminEventId;
     const certEmailFilter = document.getElementById('certEmailEventFilter');
@@ -300,6 +302,7 @@
   const TAB_META = {
     overview: { icon: '📊', name: 'Overview' },
     events: { icon: '🎪', name: 'Events Management' },
+    ticketSales: { icon: '🎟️', name: 'Ticket Sales' },
     registrations: { icon: '📋', name: 'Registrations' },
     pending: { icon: '⏳', name: 'Pending' },
     approved: { icon: '✓', name: 'Approved' },
@@ -365,7 +368,7 @@
   // ── Tab Navigation ────────────────────────────────────────────────────────────
   window.showTab = function (tabName) {
     if (tabName === 'settings') tabName = 'events';
-    ['overview', 'events', 'registrations', 'pending', 'approved', 'users', 'promoCodes', 'certificates', 'emailCenter', 'gallery'].forEach(name => {
+    ['overview', 'events', 'ticketSales', 'registrations', 'pending', 'approved', 'users', 'promoCodes', 'certificates', 'emailCenter', 'gallery'].forEach(name => {
       const el = document.getElementById('tab' + name.charAt(0).toUpperCase() + name.slice(1));
       if (el) el.style.display = 'none';
     });
@@ -391,6 +394,7 @@
 
     if (tabName === 'overview') loadOverview();
     else if (tabName === 'events') loadEventsTab();
+    else if (tabName === 'ticketSales') loadTicketSales(1);
     else if (tabName === 'registrations') loadRegistrations();
     else if (tabName === 'pending') loadFiltered('VERIFIED');
     else if (tabName === 'approved') loadFiltered('APPROVED');
@@ -2899,7 +2903,7 @@
         }
 
         // Update dropdowns
-        const selects = ['globalEventSelect', 'regEventFilter', 'certEventFilter', 'customEmailEventFilter', 'certEmailEventFilter', 'adminGalleryUploadEvent'];
+        const selects = ['globalEventSelect', 'regEventFilter', 'tsEventFilter', 'certEventFilter', 'customEmailEventFilter', 'certEmailEventFilter', 'adminGalleryUploadEvent'];
         selects.forEach(id => {
           const el = document.getElementById(id);
           if (!el) return;
@@ -3408,6 +3412,7 @@
       uploadWidgets.ReceiptTemplate = initAssetUploadWidget({ key: 'ReceiptTemplate', assetType: 'receipt_template', inputElId: 'evtReceiptTemplateUrl', acceptPdf: true });
       uploadWidgets.Logo = initAssetUploadWidget({ key: 'Logo', assetType: 'logo', inputElId: 'evtLogoUrl' });
       uploadWidgets.VenueImage = initAssetUploadWidget({ key: 'VenueImage', assetType: 'venue', inputElId: 'evtVenueImage' });
+      uploadWidgets.TicketQr = initAssetUploadWidget({ key: 'TicketQr', assetType: 'ticket_qr', inputElId: 'evtTicketPaymentQr' });
       initEventGalleryWidget();
     }
   }
@@ -3600,6 +3605,8 @@
     uploadWidgets.ReceiptTemplate?.setPreview('');
     uploadWidgets.Logo?.setPreview('/assets/logo.png', 'logo.png', 'Default');
     uploadWidgets.VenueImage?.setPreview('');
+    uploadWidgets.TicketQr?.setPreview('');
+    resetTicketingEditorFields(null);
     eventGalleryPhotos = [];
     renderEventGalleryTray();
 
@@ -3751,6 +3758,10 @@
       document.getElementById('evtWhatsapp').value = evt.whatsapp || '';
       document.getElementById('evtGoogleMeetLink').value = evt.googleMeetLink || '';
 
+      // Tab 8: Ticketing & Sales
+      resetTicketingEditorFields(evt.ticketing || null);
+      uploadWidgets.TicketQr?.setPreview(evt.ticketing?.paymentQrUrl || '', evt.ticketing?.paymentQrUrl ? 'ticket-qr' : '');
+
       switchEvtModalTab('basic');
       const modal = document.getElementById('eventEditorModal');
       if (modal) modal.style.display = 'flex';
@@ -3760,7 +3771,7 @@
   };
 
   window.switchEvtModalTab = function (tabId) {
-    const tabs = ['basic', 'datetime', 'venue', 'pricing', 'media', 'reg', 'social'];
+    const tabs = ['basic', 'datetime', 'venue', 'pricing', 'media', 'reg', 'social', 'ticketing'];
     const tabMap = {
       basic: 'Basic',
       datetime: 'DateTime',
@@ -3768,7 +3779,8 @@
       pricing: 'Pricing',
       media: 'Media',
       reg: 'Reg',
-      social: 'Social'
+      social: 'Social',
+      ticketing: 'Ticketing'
     };
 
     tabs.forEach(t => {
@@ -3913,7 +3925,8 @@
       instagram: document.getElementById('evtInstagram').value.trim(),
       youtube: document.getElementById('evtYoutube').value.trim(),
       whatsapp: document.getElementById('evtWhatsapp').value.trim(),
-      googleMeetLink: document.getElementById('evtGoogleMeetLink').value.trim()
+      googleMeetLink: document.getElementById('evtGoogleMeetLink').value.trim(),
+      ticketing: collectTicketingPayload()
     };
 
     const payloadJson = JSON.stringify(payload);
@@ -5607,6 +5620,496 @@
   window.closePromoRegistrationsModal = function () {
     const modal = document.getElementById('promoRegistrationsModal');
     if (modal) modal.style.display = 'none';
+  };
+
+  // ═══════════════════════════════════════════════════════════════════════════
+  // ── EVENT TICKETING CONFIGURATION & TICKET SALES MANAGEMENT ────────────────
+  // ═══════════════════════════════════════════════════════════════════════════
+
+  let ticketingHosts = [];
+  let currentTsPage = 1;
+  let currentTicketModalBookingId = null;
+  let currentRejectTargetBookingId = null;
+  const screenshotBlobCache = new Map();
+
+  function toDatetimeLocalValue(val) {
+    if (!val) return '';
+    try {
+      const d = new Date(val);
+      if (isNaN(d.getTime())) return String(val).slice(0, 16);
+      const pad = n => String(n).padStart(2, '0');
+      return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+    } catch (_) {
+      return '';
+    }
+  }
+
+  window.onTicketingToggleChange = function () {
+    const enabled = Boolean(document.getElementById('evtTicketingEnabled')?.checked);
+    const box = document.getElementById('evtTicketingConfigFields');
+    if (box) box.style.display = enabled ? 'block' : 'none';
+  };
+
+  function renderTicketingHostsList() {
+    const container = document.getElementById('evtHostsList');
+    if (!container) return;
+    if (!ticketingHosts.length) {
+      container.innerHTML = '<div style="font-size:12px; color:#8e8477; padding:6px 0;">No hosts or performers added yet.</div>';
+      return;
+    }
+    container.innerHTML = ticketingHosts.map((name, idx) => `
+      <div style="display:flex; align-items:center; gap:8px; background:#0d0c0a; border:1px solid #2a231c; border-radius:8px; padding:8px 10px;">
+        <span style="font-size:11px; color:#8e8477; min-width:20px;">#${idx + 1}</span>
+        <input type="text" class="admin-input" value="${escHtml(name)}" onchange="editTicketingHost(${idx}, this.value)" style="margin-bottom:0; padding:6px 10px; font-size:13px; flex:1;">
+        <button type="button" class="action-btn btn-view" onclick="moveTicketingHost(${idx}, -1)" ${idx === 0 ? 'disabled' : ''} title="Move Up">↑</button>
+        <button type="button" class="action-btn btn-view" onclick="moveTicketingHost(${idx}, 1)" ${idx === ticketingHosts.length - 1 ? 'disabled' : ''} title="Move Down">↓</button>
+        <button type="button" class="action-btn btn-reject" onclick="removeTicketingHost(${idx})" title="Remove">✕</button>
+      </div>
+    `).join('');
+  }
+
+  window.addTicketingHost = function () {
+    const input = document.getElementById('evtHostInput');
+    const name = (input?.value || '').trim();
+    if (!name) return;
+    ticketingHosts.push(name);
+    if (input) input.value = '';
+    renderTicketingHostsList();
+  };
+
+  window.editTicketingHost = function (idx, val) {
+    const clean = String(val || '').trim();
+    if (!clean) {
+      ticketingHosts.splice(idx, 1);
+    } else {
+      ticketingHosts[idx] = clean;
+    }
+    renderTicketingHostsList();
+  };
+
+  window.moveTicketingHost = function (idx, dir) {
+    const nextIdx = idx + dir;
+    if (nextIdx < 0 || nextIdx >= ticketingHosts.length) return;
+    const tmp = ticketingHosts[idx];
+    ticketingHosts[idx] = ticketingHosts[nextIdx];
+    ticketingHosts[nextIdx] = tmp;
+    renderTicketingHostsList();
+  };
+
+  window.removeTicketingHost = function (idx) {
+    ticketingHosts.splice(idx, 1);
+    renderTicketingHostsList();
+  };
+
+  function resetTicketingEditorFields(tCfg) {
+    const cfg = tCfg || {};
+    const single = (cfg.ticketTypes || []).find(t => t.typeKey === 'single') || {};
+    const couple = (cfg.ticketTypes || []).find(t => t.typeKey === 'couple') || {};
+
+    const enabledEl = document.getElementById('evtTicketingEnabled');
+    if (enabledEl) enabledEl.checked = Boolean(cfg.enabled);
+    onTicketingToggleChange();
+
+    if (document.getElementById('evtSingleEnabled')) document.getElementById('evtSingleEnabled').checked = single.enabled !== false;
+    if (document.getElementById('evtSingleName')) document.getElementById('evtSingleName').value = single.name || 'Single Pass';
+    if (document.getElementById('evtSinglePrice')) document.getElementById('evtSinglePrice').value = single.price !== undefined ? single.price : 499;
+    if (document.getElementById('evtSingleQty')) document.getElementById('evtSingleQty').value = single.availableQuantity !== undefined ? single.availableQuantity : 100;
+    if (document.getElementById('evtSingleDesc')) document.getElementById('evtSingleDesc').value = single.description || '';
+
+    if (document.getElementById('evtCoupleEnabled')) document.getElementById('evtCoupleEnabled').checked = couple.enabled !== false;
+    if (document.getElementById('evtCoupleName')) document.getElementById('evtCoupleName').value = couple.name || 'Couple Pass';
+    if (document.getElementById('evtCouplePrice')) document.getElementById('evtCouplePrice').value = couple.price !== undefined ? couple.price : 899;
+    if (document.getElementById('evtCoupleQty')) document.getElementById('evtCoupleQty').value = couple.availableQuantity !== undefined ? couple.availableQuantity : 50;
+    if (document.getElementById('evtCoupleDesc')) document.getElementById('evtCoupleDesc').value = couple.description || '';
+    if (document.getElementById('evtAllowSecondAttendee')) document.getElementById('evtAllowSecondAttendee').checked = cfg.allowCoupleSecondAttendee !== false;
+    if (document.getElementById('evtRequireSecondAttendee')) document.getElementById('evtRequireSecondAttendee').checked = Boolean(cfg.coupleSecondAttendeeRequired);
+
+    if (document.getElementById('evtTotalTicketCapacity')) document.getElementById('evtTotalTicketCapacity').value = cfg.totalCapacity !== undefined ? cfg.totalCapacity : 150;
+    if (document.getElementById('evtSalesClosedManual')) document.getElementById('evtSalesClosedManual').checked = Boolean(cfg.salesClosedManual);
+
+    const badge = document.getElementById('evtTicketingAvailBadge');
+    if (badge) {
+      const avail = cfg.availability || {};
+      badge.textContent = avail.status ? `${avail.status} (${avail.remainingInventory ?? 0} left)` : 'NEW CONFIG';
+    }
+
+    ticketingHosts = Array.isArray(cfg.hostsPerformers) ? [...cfg.hostsPerformers] : [];
+    renderTicketingHostsList();
+
+    if (document.getElementById('evtTicketUpiId')) document.getElementById('evtTicketUpiId').value = cfg.upiId || '';
+    if (document.getElementById('evtTicketPayeeName')) document.getElementById('evtTicketPayeeName').value = cfg.payeeName || '';
+    if (document.getElementById('evtTicketPaymentQr')) document.getElementById('evtTicketPaymentQr').value = cfg.paymentQrUrl || '';
+    if (document.getElementById('evtTicketPaymentInstructions')) document.getElementById('evtTicketPaymentInstructions').value = cfg.paymentInstructions || '';
+    if (document.getElementById('evtManualVerificationEnabled')) document.getElementById('evtManualVerificationEnabled').checked = cfg.manualVerificationEnabled !== false;
+
+    if (document.getElementById('evtSalesOpenAt')) document.getElementById('evtSalesOpenAt').value = toDatetimeLocalValue(cfg.salesOpenAt);
+    if (document.getElementById('evtSalesCloseAt')) document.getElementById('evtSalesCloseAt').value = toDatetimeLocalValue(cfg.salesCloseAt);
+  }
+
+  function collectTicketingPayload() {
+    const openRaw = document.getElementById('evtSalesOpenAt')?.value || '';
+    const closeRaw = document.getElementById('evtSalesCloseAt')?.value || '';
+    return {
+      enabled: Boolean(document.getElementById('evtTicketingEnabled')?.checked),
+      totalCapacity: Number(document.getElementById('evtTotalTicketCapacity')?.value) || 0,
+      salesClosedManual: Boolean(document.getElementById('evtSalesClosedManual')?.checked),
+      salesOpenAt: openRaw ? new Date(openRaw).toISOString() : '',
+      salesCloseAt: closeRaw ? new Date(closeRaw).toISOString() : '',
+      hostsPerformers: [...ticketingHosts],
+      upiId: (document.getElementById('evtTicketUpiId')?.value || '').trim(),
+      payeeName: (document.getElementById('evtTicketPayeeName')?.value || '').trim(),
+      paymentQrUrl: (document.getElementById('evtTicketPaymentQr')?.value || '').trim(),
+      paymentInstructions: (document.getElementById('evtTicketPaymentInstructions')?.value || '').trim(),
+      manualVerificationEnabled: Boolean(document.getElementById('evtManualVerificationEnabled')?.checked),
+      allowCoupleSecondAttendee: Boolean(document.getElementById('evtAllowSecondAttendee')?.checked),
+      coupleSecondAttendeeRequired: Boolean(document.getElementById('evtRequireSecondAttendee')?.checked),
+      ticketTypes: [
+        {
+          typeKey: 'single',
+          enabled: Boolean(document.getElementById('evtSingleEnabled')?.checked),
+          name: (document.getElementById('evtSingleName')?.value || 'Single Pass').trim(),
+          price: Number(document.getElementById('evtSinglePrice')?.value || 0),
+          availableQuantity: Number(document.getElementById('evtSingleQty')?.value || 0),
+          description: (document.getElementById('evtSingleDesc')?.value || '').trim()
+        },
+        {
+          typeKey: 'couple',
+          enabled: Boolean(document.getElementById('evtCoupleEnabled')?.checked),
+          name: (document.getElementById('evtCoupleName')?.value || 'Couple Pass').trim(),
+          price: Number(document.getElementById('evtCouplePrice')?.value || 0),
+          availableQuantity: Number(document.getElementById('evtCoupleQty')?.value || 0),
+          description: (document.getElementById('evtCoupleDesc')?.value || '').trim()
+        }
+      ]
+    };
+  }
+
+  function buildTicketSalesQueryParams(page = 1) {
+    const params = new URLSearchParams();
+    const ev = document.getElementById('tsEventFilter')?.value || activeAdminEventId || '';
+    const search = document.getElementById('tsSearchInput')?.value.trim() || '';
+    const tType = document.getElementById('tsTypeFilter')?.value || 'ALL';
+    const pStatus = document.getElementById('tsPaymentStatusFilter')?.value || 'ALL';
+    const dateFrom = document.getElementById('tsDateFrom')?.value || '';
+    const dateTo = document.getElementById('tsDateTo')?.value || '';
+    if (ev) params.set('eventSlug', ev);
+    if (search) params.set('search', search);
+    if (tType !== 'ALL') params.set('ticketType', tType);
+    if (pStatus !== 'ALL') params.set('paymentStatus', pStatus);
+    if (dateFrom) params.set('dateFrom', dateFrom);
+    if (dateTo) params.set('dateTo', dateTo);
+    params.set('page', String(page));
+    params.set('limit', '20');
+    return params;
+  }
+
+  window.loadTicketSales = async function (page = 1) {
+    currentTsPage = page;
+    const wrapper = document.getElementById('tsTableWrapper');
+    if (!wrapper) return;
+    wrapper.innerHTML = '<div class="empty-state"><p>Loading ticket bookings…</p></div>';
+
+    try {
+      const qs = buildTicketSalesQueryParams(page).toString();
+      const res = await adminFetch(`/api/admin/tickets/bookings?${qs}`);
+      if (res.status === 401) { showLoginOverlay(); return; }
+      const data = await res.json();
+      if (!res.ok || !data.success) {
+        wrapper.innerHTML = `<div class="empty-state"><p style="color:#e26947;">${escHtml(data.error || 'Failed to load bookings.')}</p></div>`;
+        return;
+      }
+
+      const s = data.stats || {};
+      setText('tsStatTotal', s.totalBookings ?? 0);
+      setText('tsStatApproved', s.approvedBookings ?? 0);
+      setText('tsStatPending', s.pendingVerification ?? 0);
+      setText('tsStatRejected', s.rejectedBookings ?? 0);
+      setText('tsStatRevenue', `₹${Number(s.totalConfirmedRevenue || 0).toLocaleString('en-IN')}`);
+      setText('tsStatSingleSold', s.singlePassesSold ?? 0);
+      setText('tsStatCoupleSold', s.couplePassesSold ?? 0);
+      setText('tsStatRemaining', s.remainingInventory ?? 0);
+
+      const list = data.bookings || [];
+      if (!list.length) {
+        wrapper.innerHTML = '<div class="empty-state"><p>No ticket bookings match your current filters.</p></div>';
+        document.getElementById('tsPaginationBar').innerHTML = '';
+        return;
+      }
+
+      let html = `
+        <table class="reg-table">
+          <thead>
+            <tr>
+              <th>Booking ID</th>
+              <th>Customer Name</th>
+              <th>Mobile Number</th>
+              <th>Email</th>
+              <th>Ticket Type</th>
+              <th>Qty</th>
+              <th>Selected Performers</th>
+              <th>Amount</th>
+              <th>UTR</th>
+              <th>Payment Status</th>
+              <th>Booking Date</th>
+              <th>Actions</th>
+            </tr>
+          </thead>
+          <tbody>
+      `;
+
+      list.forEach(b => {
+        const payPillClass = b.paymentStatus === 'PAID'
+          ? 'status-APPROVED'
+          : (b.paymentStatus === 'REJECTED' ? 'status-REJECTED' : 'status-VERIFIED');
+        const performersStr = (b.selectedPerformers || []).join(', ') || '—';
+        const isPending = b.paymentStatus !== 'PAID' && b.bookingStatus !== 'CONFIRMED';
+
+        html += `
+          <tr>
+            <td class="id-cell">${escHtml(b.bookingId)}</td>
+            <td class="name-cell">
+              <div>${escHtml(b.customerName)}</div>
+              ${b.secondAttendeeName ? `<div style="font-size:11px; color:#8e8477;">+ ${escHtml(b.secondAttendeeName)}</div>` : ''}
+            </td>
+            <td>${escHtml(b.customerPhone)}</td>
+            <td style="font-size:12px;">${escHtml(b.customerEmail)}</td>
+            <td>${escHtml(b.ticketTypeName)}</td>
+            <td><strong>${b.quantity}</strong></td>
+            <td style="font-size:12px; max-width:180px;">${escHtml(performersStr)}</td>
+            <td style="font-weight:800; color:#e4ad57;">₹${Number(b.totalAmount || 0).toLocaleString('en-IN')}</td>
+            <td style="font-family:monospace; font-size:12px;">${escHtml(b.utrNumber || '—')}</td>
+            <td><span class="status-pill ${payPillClass}">${escHtml(b.paymentStatus)}</span></td>
+            <td style="font-size:11.5px; color:#8e8477;">${formatDate(b.createdAt)}</td>
+            <td>
+              <div style="display:flex; gap:6px; flex-wrap:wrap;">
+                <button type="button" class="action-btn btn-view" onclick="openTicketBookingModal('${escHtml(b.bookingId)}')">Details</button>
+                ${b.hasScreenshot ? `<button type="button" class="action-btn btn-view" onclick="viewTicketScreenshot('${escHtml(b.bookingId)}')">Screenshot</button>` : ''}
+                ${isPending ? `<button type="button" class="action-btn btn-approve" onclick="approveTicketBooking('${escHtml(b.bookingId)}')">Approve</button>` : ''}
+                ${isPending ? `<button type="button" class="action-btn btn-reject" onclick="openTicketRejectModal('${escHtml(b.bookingId)}')">Reject</button>` : ''}
+                <button type="button" class="action-btn btn-view" onclick="resendTicketBookingEmail('${escHtml(b.bookingId)}')">Resend Email</button>
+              </div>
+            </td>
+          </tr>
+        `;
+      });
+
+      html += '</tbody></table>';
+      wrapper.innerHTML = html;
+
+      const pg = data.pagination || { page: 1, totalPages: 1, total: list.length };
+      document.getElementById('tsPaginationBar').innerHTML = `
+        <div style="font-size:12.5px; color:#8e8477;">Showing page ${pg.page} of ${pg.totalPages} (${pg.total} total bookings)</div>
+        <div style="display:flex; gap:8px;">
+          <button type="button" class="action-btn btn-view" ${pg.page <= 1 ? 'disabled' : ''} onclick="loadTicketSales(${pg.page - 1})">← Previous</button>
+          <button type="button" class="action-btn btn-view" ${pg.page >= pg.totalPages ? 'disabled' : ''} onclick="loadTicketSales(${pg.page + 1})">Next →</button>
+        </div>
+      `;
+    } catch (err) {
+      wrapper.innerHTML = '<div class="empty-state"><p style="color:#e26947;">Network error loading ticket sales.</p></div>';
+    }
+  };
+
+  async function fetchProtectedScreenshotObjectUrl(bookingId) {
+    if (screenshotBlobCache.has(bookingId)) return screenshotBlobCache.get(bookingId);
+    const res = await adminFetch(`/api/admin/tickets/bookings/${encodeURIComponent(bookingId)}/screenshot`);
+    if (!res.ok) throw new Error('Could not load screenshot');
+    const blob = await res.blob();
+    const objUrl = URL.createObjectURL(blob);
+    screenshotBlobCache.set(bookingId, objUrl);
+    return objUrl;
+  }
+
+  window.viewTicketScreenshot = async function (bookingId) {
+    try {
+      const objUrl = await fetchProtectedScreenshotObjectUrl(bookingId);
+      openLightbox(objUrl);
+    } catch (err) {
+      alert('Failed to load payment screenshot: ' + err.message);
+    }
+  };
+
+  window.openTicketBookingModal = async function (bookingId) {
+    const modal = document.getElementById('ticketBookingModal');
+    const body = document.getElementById('tbModalBody');
+    const actions = document.getElementById('tbModalActions');
+    if (!modal || !body) return;
+
+    currentTicketModalBookingId = bookingId;
+    document.getElementById('tbModalTitle').textContent = bookingId;
+    body.innerHTML = '<div class="empty-state"><p>Loading booking details…</p></div>';
+    actions.innerHTML = '';
+    modal.style.display = 'flex';
+
+    try {
+      const res = await adminFetch(`/api/admin/tickets/bookings/${encodeURIComponent(bookingId)}`);
+      if (res.status === 401) { showLoginOverlay(); return; }
+      const data = await res.json();
+      if (!res.ok || !data.success) {
+        body.innerHTML = `<p style="color:#e26947;">${escHtml(data.error || 'Failed to load details.')}</p>`;
+        return;
+      }
+
+      const b = data.booking;
+      const t = data.ticket;
+      let screenshotHtml = '<span style="color:#8e8477;">No screenshot attached</span>';
+      if (b.hasScreenshot) {
+        screenshotHtml = `<div id="tbScreenshotHolder" style="margin-top:8px;"><span style="color:#8e8477; font-size:12px;">Loading payment proof…</span></div>`;
+      }
+
+      body.innerHTML = `
+        <div class="modal-row"><span class="modal-label">Booking ID</span><span class="modal-value" style="font-family:monospace; color:#e4ad57;">${escHtml(b.bookingId)}</span></div>
+        <div class="modal-row"><span class="modal-label">Event</span><span class="modal-value">${escHtml(b.eventName)}</span></div>
+        <div class="modal-row"><span class="modal-label">Customer Name</span><span class="modal-value">${escHtml(b.customerName)}</span></div>
+        <div class="modal-row"><span class="modal-label">Mobile Number</span><span class="modal-value">${escHtml(b.customerPhone)}</span></div>
+        <div class="modal-row"><span class="modal-label">Email Address</span><span class="modal-value">${escHtml(b.customerEmail)}</span></div>
+        ${b.secondAttendeeName ? `<div class="modal-row"><span class="modal-label">Second Attendee</span><span class="modal-value">${escHtml(b.secondAttendeeName)}</span></div>` : ''}
+        <div class="modal-row"><span class="modal-label">Ticket Details</span><span class="modal-value">${escHtml(b.ticketTypeName)} × ${b.quantity} (₹${b.unitPrice} each)</span></div>
+        <div class="modal-row"><span class="modal-label">Selected Performers</span><span class="modal-value">${escHtml((b.selectedPerformers || []).join(', '))}</span></div>
+        <div class="modal-row"><span class="modal-label">Amount Expected</span><span class="modal-value" style="color:#e4ad57;">₹${Number(b.amountExpected || 0).toLocaleString('en-IN')}</span></div>
+        <div class="modal-row"><span class="modal-label">Amount Submitted</span><span class="modal-value">₹${Number(b.amountSubmitted || 0).toLocaleString('en-IN')}</span></div>
+        <div class="modal-row"><span class="modal-label">Transaction ID / UTR</span><span class="modal-value" style="font-family:monospace; color:#e4ad57;">${escHtml(b.utrNumber || '—')}</span></div>
+        <div class="modal-row"><span class="modal-label">Payment / Booking Status</span><span class="modal-value">${escHtml(b.paymentStatus)} / ${escHtml(b.bookingStatus)}</span></div>
+        <div class="modal-row"><span class="modal-label">Booking Timestamp</span><span class="modal-value">${formatDate(b.createdAt)}</span></div>
+        ${b.rejectionReason ? `<div class="modal-row"><span class="modal-label">Rejection Reason</span><span class="modal-value" style="color:#ff9e85;">${escHtml(b.rejectionReason)}</span></div>` : ''}
+        ${t ? `<div class="modal-row"><span class="modal-label">Issued Ticket ID</span><span class="modal-value" style="font-family:monospace; color:#6edb8c;">${escHtml(t.ticketId)} (${escHtml(t.status)})</span></div>` : ''}
+        <div style="margin-top:16px; border-top:1px solid #2a231c; padding-top:14px;">
+          <div class="admin-label">Payment Screenshot</div>
+          ${screenshotHtml}
+        </div>
+      `;
+
+      if (b.hasScreenshot) {
+        fetchProtectedScreenshotObjectUrl(b.bookingId).then(objUrl => {
+          const holder = document.getElementById('tbScreenshotHolder');
+          if (holder) {
+            holder.innerHTML = `<img src="${objUrl}" alt="Payment Screenshot" onclick="openLightbox('${objUrl}')" style="max-width:100%; max-height:280px; border-radius:10px; border:1px solid #2a231c; cursor:zoom-in;">`;
+          }
+        }).catch(() => {
+          const holder = document.getElementById('tbScreenshotHolder');
+          if (holder) holder.innerHTML = '<span style="color:#e26947; font-size:12px;">Unable to load screenshot image.</span>';
+        });
+      }
+
+      const isPending = b.paymentStatus !== 'PAID' && b.bookingStatus !== 'CONFIRMED';
+      actions.innerHTML = `
+        <button type="button" class="action-btn btn-view" onclick="closeTicketBookingModal()">Close</button>
+        <div style="display:flex; gap:10px; flex-wrap:wrap;">
+          <button type="button" class="action-btn btn-view" onclick="resendTicketBookingEmail('${escHtml(b.bookingId)}')">Resend Email</button>
+          ${isPending ? `<button type="button" class="action-btn btn-reject" onclick="openTicketRejectModal('${escHtml(b.bookingId)}')">REJECT PAYMENT</button>` : ''}
+          ${isPending ? `<button type="button" class="cta" style="padding:8px 18px; font-size:12px;" onclick="approveTicketBooking('${escHtml(b.bookingId)}')">✓ APPROVE PAYMENT</button>` : ''}
+        </div>
+      `;
+    } catch (err) {
+      body.innerHTML = '<p style="color:#e26947;">Network error loading booking details.</p>';
+    }
+  };
+
+  window.closeTicketBookingModal = function () {
+    const modal = document.getElementById('ticketBookingModal');
+    if (modal) modal.style.display = 'none';
+    currentTicketModalBookingId = null;
+  };
+
+  window.approveTicketBooking = function (bookingId) {
+    openConfirmModal({
+      title: 'Confirm Payment Approval',
+      message: `Approve payment for booking <strong>${escHtml(bookingId)}</strong>? This will deduct inventory, issue the unique QR ticket, and email the digital ticket to the customer.`,
+      confirmText: '✓ Approve & Issue Ticket',
+      onConfirm: async () => {
+        try {
+          const res = await adminFetch(`/api/admin/tickets/bookings/${encodeURIComponent(bookingId)}/approve`, { method: 'POST' });
+          const data = await res.json();
+          if (!res.ok || !data.success) {
+            alert('Approval failed: ' + (data.error || 'Server error'));
+            return;
+          }
+          closeTicketBookingModal();
+          await loadTicketSales(currentTsPage);
+          alert(data.message || 'Payment approved and ticket issued!');
+        } catch (err) {
+          alert('Network error approving booking.');
+        }
+      }
+    });
+  };
+
+  window.openTicketRejectModal = function (bookingId) {
+    currentRejectTargetBookingId = bookingId;
+    document.getElementById('tbRejectBookingId').textContent = bookingId;
+    document.getElementById('tbRejectReasonInput').value = '';
+    document.getElementById('tbRejectAllowResubmit').checked = true;
+    document.getElementById('ticketRejectModal').style.display = 'flex';
+  };
+
+  window.closeTicketRejectModal = function () {
+    document.getElementById('ticketRejectModal').style.display = 'none';
+    currentRejectTargetBookingId = null;
+  };
+
+  window.confirmTicketReject = async function () {
+    if (!currentRejectTargetBookingId) return;
+    const reason = (document.getElementById('tbRejectReasonInput').value || '').trim();
+    const allowResubmit = Boolean(document.getElementById('tbRejectAllowResubmit').checked);
+    if (reason.length < 3) {
+      alert('Please enter a rejection reason (minimum 3 characters).');
+      return;
+    }
+
+    const btn = document.getElementById('btnConfirmTicketReject');
+    if (btn) { btn.disabled = true; btn.textContent = 'Rejecting…'; }
+    try {
+      const res = await adminFetch(`/api/admin/tickets/bookings/${encodeURIComponent(currentRejectTargetBookingId)}/reject`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ reason, allowResubmit })
+      });
+      const data = await res.json();
+      if (!res.ok || !data.success) {
+        alert('Rejection failed: ' + (data.error || 'Server error'));
+        return;
+      }
+      closeTicketRejectModal();
+      closeTicketBookingModal();
+      await loadTicketSales(currentTsPage);
+      alert(data.message || 'Booking rejected.');
+    } catch (err) {
+      alert('Network error rejecting booking.');
+    } finally {
+      if (btn) { btn.disabled = false; btn.textContent = 'Confirm Rejection'; }
+    }
+  };
+
+  window.resendTicketBookingEmail = async function (bookingId) {
+    try {
+      const res = await adminFetch(`/api/admin/tickets/bookings/${encodeURIComponent(bookingId)}/resend-email`, { method: 'POST' });
+      const data = await res.json();
+      alert(data.message || data.error || 'Done');
+    } catch (_) {
+      alert('Network error resending email.');
+    }
+  };
+
+  window.exportTicketBookings = async function (format = 'xlsx') {
+    try {
+      const params = buildTicketSalesQueryParams(1);
+      params.set('format', format);
+      const res = await adminFetch(`/api/admin/tickets/bookings/export?${params.toString()}`);
+      if (!res.ok) {
+        alert('Failed to export ticket bookings.');
+        return;
+      }
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `ticket_bookings_${new Date().toISOString().slice(0, 10)}.${format === 'csv' ? 'csv' : 'xlsx'}`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+    } catch (err) {
+      alert('Export failed: ' + err.message);
+    }
   };
 
   // ── Init ──────────────────────────────────────────────────────────────────────

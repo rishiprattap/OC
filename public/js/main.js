@@ -164,10 +164,31 @@
     }
 
     // 4. Hero Action CTAs
+    const bookPassBtn = document.getElementById('heroBookPassBtn');
+    const bookPassBtnText = document.getElementById('heroBookPassBtnText');
     const ctaPrimary = document.getElementById('heroCtaPrimary');
     const ctaPrimaryText = document.getElementById('heroCtaPrimaryText');
     const ctaSecondary = document.getElementById('heroCtaSecondary');
     const ctaSecondaryText = document.getElementById('heroCtaSecondaryText');
+
+    if (bookPassBtn && bookPassBtnText) {
+      if (evt.ticketing && evt.ticketing.enabled) {
+        bookPassBtn.href = `/event/${encodeURIComponent(evt.slug)}/book`;
+        if (evt.ticketing.salesStatus === 'SOLD_OUT') {
+          bookPassBtnText.textContent = 'PASSES SOLD OUT';
+          bookPassBtn.style.opacity = '0.75';
+        } else if (evt.ticketing.salesStatus === 'MANUALLY_CLOSED' || evt.ticketing.salesStatus === 'SALES_ENDED') {
+          bookPassBtnText.textContent = 'TICKET SALES CLOSED';
+          bookPassBtn.style.opacity = '0.75';
+        } else {
+          bookPassBtnText.textContent = 'BOOK YOUR PASS';
+          bookPassBtn.style.opacity = '1';
+        }
+        bookPassBtn.style.display = 'inline-flex';
+      } else {
+        bookPassBtn.style.display = 'none';
+      }
+    }
 
     if (ctaPrimary && ctaPrimaryText) {
       ctaPrimary.removeAttribute('target');
