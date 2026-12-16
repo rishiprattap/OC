@@ -120,7 +120,7 @@
         heroBadgeNotice.textContent = '✦ Event Concluded • Download official certificates & browse moments below';
         heroBadgeNotice.style.display = 'inline-block';
       } else if (evt.registrationOpen) {
-        heroBadgeNotice.textContent = `✦ Registrations Open • ${evt.isPaid ? '₹' + evt.fee : 'Free'} Entry • Limited Performer Slots`;
+        heroBadgeNotice.textContent = `✦ Registrations Open • ${evt.isPaid ? '₹' + evt.fee : 'Free'} Entry • Limited Slots`;
         heroBadgeNotice.style.display = 'inline-block';
       } else {
         heroBadgeNotice.style.display = 'none';
