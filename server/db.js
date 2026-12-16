@@ -118,14 +118,14 @@ const DEFAULT_EVENTS = [
     maps_url: 'https://maps.google.com/?q=The+Comedy+Theatre+Hauz+Khas',
     venue_image_url: '',
     is_paid: 1,
-    fee: 199,
+    fee: 169,
     currency: 'INR',
-    pricing_tiers: JSON.stringify([{ category: 'Standard Ticket', price: 199 }]),
+    pricing_tiers: JSON.stringify([{ category: 'Standard Ticket', price: 169 }]),
     early_bird_fee: 149,
     upi_id: 'rishiprattap@fam',
     payee_name: 'Rishi Pratap',
     qr_asset_path: '/assets/payment-qr.jpeg',
-    payment_instructions: 'Pay ₹199 via UPI to reserve your seat or book via BookMyShow.',
+    payment_instructions: 'Pay ₹169 via UPI to reserve your seat or book via BookMyShow.',
     receipt_template_url: '',
     poster_url: '/assets/adhure-musafir-poster.png',
     banner_url: '/assets/adhure-musafir-poster.png',
@@ -1975,6 +1975,17 @@ const initSchema = async () => {
         ]
       );
     }
+
+    // One-time pricing migration for Adhure Musafir (₹199 -> ₹169) without touching other events or custom admin overrides
+    await rawRun(
+      `UPDATE events
+       SET fee = 169,
+           pricing_tiers = ?,
+           payment_instructions = REPLACE(COALESCE(payment_instructions, ''), '₹199', '₹169'),
+           updated_at = ?
+       WHERE slug = 'delhi-adhure-musafir-2026' AND fee = 199`,
+      [JSON.stringify([{ category: 'Standard Ticket', price: 169 }]), new Date().toISOString()]
+    ).catch(() => {});
 
     // ── Registrations Table ───────────────────────────────────────────────────
     await rawRun(`

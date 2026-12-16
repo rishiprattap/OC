@@ -585,6 +585,18 @@ async function runTicketingTests() {
       'Event/home HTML template uses single dynamic primary CTA instead of dual hardcoded buttons'
     );
 
+    // Adhure Musafir ₹169 price verification (while keeping Online Open Mic at ₹79)
+    const amPub = await request({ method: 'GET', path: '/api/events/delhi-adhure-musafir-2026' });
+    assert(
+      amPub.status === 200 &&
+      amPub.json?.event?.fee === 169 &&
+      amPub.json?.event?.amount === 169 &&
+      amPub.json?.event?.upi?.amount === 169,
+      'Adhure Musafir backend API pricing updated to ₹169'
+    );
+    const omPub = await request({ method: 'GET', path: '/api/events/online-open-mic-2026' });
+    assert(omPub.status === 200 && omPub.json?.event?.fee === 79, 'Online Open Mic pricing remains untouched at ₹79');
+
   } finally {
     // Cleanup test records
     try {

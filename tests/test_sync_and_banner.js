@@ -130,8 +130,12 @@ async function run() {
   await request('/api/admin/events/delhi-adhure-musafir-2026', {
     method: 'PUT',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ ...editPayload, title: 'Adhure Musafir', fee: 199 })
+    body: JSON.stringify({ ...editPayload, title: 'Adhure Musafir', fee: 169 })
   });
+  const revertedRes = await request('/api/events/delhi-adhure-musafir-2026');
+  const revertedData = await revertedRes.json();
+  assert.strictEqual(revertedData.event.fee, 169, 'Adhure Musafir public fee must be ₹169');
+  assert.strictEqual(revertedData.event.upi.amount, 169, 'Adhure Musafir UPI amount must be ₹169');
   console.log('  ✓ PASS: Event edits immediately reflect on public page without delay\n');
 
   // 5. Test Cache-Control Headers on all routes
