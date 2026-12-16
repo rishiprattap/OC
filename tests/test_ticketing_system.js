@@ -585,20 +585,21 @@ async function runTicketingTests() {
       'Event/home HTML template uses single dynamic primary CTA instead of dual hardcoded buttons'
     );
 
-    // Adhure Musafir ₹169 price verification (while keeping Online Open Mic at ₹79)
+    // Adhure Musafir ₹169 discounted price verification (while keeping Online Open Mic at ₹79)
     const amPub = await request({ method: 'GET', path: '/api/events/delhi-adhure-musafir-2026' });
     assert(
       amPub.status === 200 &&
       amPub.json?.event?.fee === 169 &&
+      amPub.json?.event?.originalFee === 199 &&
       amPub.json?.event?.amount === 169 &&
       amPub.json?.event?.upi?.amount === 169,
-      'Adhure Musafir backend API pricing updated to ₹169'
+      'Adhure Musafir backend API pricing returns ₹169 with originalFee ₹199'
     );
     const omPub = await request({ method: 'GET', path: '/api/events/online-open-mic-2026' });
-    assert(omPub.status === 200 && omPub.json?.event?.fee === 79, 'Online Open Mic pricing remains untouched at ₹79');
+    assert(omPub.status === 200 && omPub.json?.event?.fee === 79 && omPub.json?.event?.originalFee === null, 'Online Open Mic pricing remains untouched at ₹79 with no discount strikethrough');
 
-    // Verify ₹169 Single Pass ticketing checkout calculation (server-side total calculation)
-    const amTickSlug = `${testPrefix}-am169`;
+    // Verify ₹169 Single Pass ticketing checkout calculation and ₹199 strikethrough metadata
+    const amTickSlug = `${testPrefix}-adhure-musafir-169`;
     const amTickCreate = await request({ method: 'POST', path: '/api/admin/events' }, {
       slug: amTickSlug,
       name: 'Adhure Musafir Checkout Test',
@@ -619,8 +620,18 @@ async function runTicketingTests() {
     assert(
       amTickPub.status === 200 &&
       amTickPub.json?.event?.fee === 169 &&
-      amTickPub.json?.event?.ticketing?.startingPrice === 169,
-      'Public event payload exposes ₹169 across fee and startingPrice'
+      amTickPub.json?.event?.originalFee === 199 &&
+      amTickPub.json?.event?.ticketing?.startingPrice === 169 &&
+      amTickPub.json?.event?.ticketing?.originalStartingPrice === 199 &&
+      amTickPub.json?.event?.ticketing?.ticketTypes?.[0]?.originalPrice === 199,
+      'Public event payload exposes ₹169 current price alongside ₹199 originalPrice for Adhure Musafir'
+    );
+    const amTicketsRes = await request({ method: 'GET', path: `/api/tickets/event/${amTickSlug}` });
+    assert(
+      amTicketsRes.status === 200 &&
+      amTicketsRes.json?.ticketing?.ticketTypes?.[0]?.price === 169 &&
+      amTicketsRes.json?.ticketing?.ticketTypes?.[0]?.originalPrice === 199,
+      'Public ticketing endpoint exposes ₹169 current Single Pass price and ₹199 originalPrice'
     );
     const amBookMp = buildMultipart({
       eventSlug: amTickSlug,
@@ -644,10 +655,22 @@ async function runTicketingTests() {
       'Single Pass checkout calculates exact ₹169 on backend'
     );
 
+    const [mainJsRes, bookJsRes] = await Promise.all([
+      request({ method: 'GET', path: '/js/main.js' }),
+      request({ method: 'GET', path: '/js/book.js' })
+    ]);
+    assert(
+      mainJsRes.status === 200 &&
+      mainJsRes.raw.includes('price-original-strike') &&
+      bookJsRes.status === 200 &&
+      bookJsRes.raw.includes('t.originalPrice'),
+      'Frontend main.js and book.js render strikethrough original price comparison'
+    );
+
   } finally {
     // Cleanup test records
     try {
-      const slugs = [enabledSlug, disabledSlug, concurSlug, `${testPrefix}-ext-cta`, `${testPrefix}-none-cta`, `${testPrefix}-am169`];
+      const slugs = [enabledSlug, disabledSlug, concurSlug, `${testPrefix}-ext-cta`, `${testPrefix}-none-cta`, `${testPrefix}-adhure-musafir-169`];
       if (pool) {
         for (const s of slugs) {
           await pool.query(`DELETE FROM ticket_validation_logs WHERE event_slug = $1`, [s]).catch(() => {});

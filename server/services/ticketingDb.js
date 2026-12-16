@@ -1479,6 +1479,15 @@ async function checkinTicketToken(validationToken, actor = 'admin') {
   });
 }
 
+function resolveOriginalComparisonFee(slug, currentPrice) {
+  const s = String(slug || '').toLowerCase();
+  const priceNum = Number(currentPrice);
+  if (s.includes('adhure-musafir') && priceNum > 0 && priceNum < 199) {
+    return 199;
+  }
+  return null;
+}
+
 module.exports = {
   computeTicketingAvailability,
   getEventTicketingConfig,
@@ -1493,5 +1502,6 @@ module.exports = {
   listBookingsAdmin,
   verifyTicketToken,
   checkinTicketToken,
+  resolveOriginalComparisonFee,
   safeJsonParse
 };

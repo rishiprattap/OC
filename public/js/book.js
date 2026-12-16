@@ -166,12 +166,13 @@
         ? 'SOLD OUT'
         : (t.availableQuantity > 0 || ticketingData.totalCapacity > 0 ? `${t.remainingQuantity} left` : 'Available');
 
+      const hasCardDiscount = Boolean(t.originalPrice && Number(t.originalPrice) > Number(t.price || 0));
       return `
         <button type="button" class="pass-card ${isSelected ? 'selected' : ''} ${soldOut ? 'disabled' : ''}" data-type="${esc(t.typeKey)}" ${soldOut ? 'disabled' : ''}>
           <div>
             <div class="pass-card-top">
               <span class="pass-name">${esc(t.name)}</span>
-              <span class="pass-price">₹${Number(t.price || 0).toLocaleString('en-IN')}</span>
+              <span class="pass-price">${hasCardDiscount ? `<del style="font-family:'Inter',sans-serif; font-size:15px; font-weight:500; color:#8e8477; text-decoration:line-through; text-decoration-thickness:1.5px; margin-right:8px; vertical-align:middle; opacity:0.82;">₹${Number(t.originalPrice).toLocaleString('en-IN')}</del>` : ''}₹${Number(t.price || 0).toLocaleString('en-IN')}</span>
             </div>
             <div class="pass-desc">${esc(t.description || (t.typeKey === 'couple' ? 'Entry pass valid for two attendees together.' : 'Standard individual entry pass.'))}</div>
           </div>

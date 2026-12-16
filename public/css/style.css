@@ -496,6 +496,32 @@ button {
   font-size: 17px;
 }
 
+.price-original-strike {
+  text-decoration: line-through;
+  text-decoration-thickness: 1.5px;
+  color: #9c9284;
+  opacity: 0.8;
+  font-weight: 500;
+  font-size: 0.82em;
+  margin-right: 6px;
+}
+
+.price-discounted {
+  color: #e26947;
+  font-weight: 800;
+}
+
+.badge-gold .price-original-strike {
+  color: #c5b18f;
+  opacity: 0.78;
+  margin-right: 5px;
+}
+
+.badge-gold .price-discounted {
+  color: #ffe4ae;
+  font-weight: 900;
+}
+
 .hero-actions {
   display: flex;
   align-items: center;

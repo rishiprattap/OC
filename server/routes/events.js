@@ -105,6 +105,7 @@ function formatEventPublic(evt) {
     venueImageUrl: evt.venue_image_url || '',
     isPaid: Boolean(evt.is_paid),
     fee: Number(evt.fee || 79),
+    originalFee: ticketingDb.resolveOriginalComparisonFee(evt.slug, evt.fee || 79),
     amount: Number(evt.fee || 79),
     currency: evt.currency || 'INR',
     pricingTiers,
@@ -308,21 +309,30 @@ async function attachTicketingPublic(formattedEvt) {
     const tCfg = await ticketingDb.getEventTicketingConfig(formattedEvt.slug);
     const enabledTypes = (tCfg.ticketTypes || []).filter(t => t.enabled);
     const prices = enabledTypes.map(t => Number(t.price || 0)).filter(p => p >= 0);
+    const startingPrice = prices.length > 0 ? Math.min(...prices) : null;
+    const originalStartingPrice = startingPrice !== null
+      ? ticketingDb.resolveOriginalComparisonFee(formattedEvt.slug, startingPrice)
+      : null;
     formattedEvt.ticketing = {
       enabled: Boolean(tCfg.enabled),
       isAvailable: Boolean(tCfg.availability?.isAvailable),
       salesStatus: tCfg.availability?.status || 'DISABLED',
       availabilityReason: tCfg.availability?.reason || '',
       remainingInventory: tCfg.availability?.remainingInventory || 0,
-      startingPrice: prices.length > 0 ? Math.min(...prices) : null,
+      startingPrice,
+      originalStartingPrice,
       ticketTypes: enabledTypes.map(t => ({
         typeKey: t.typeKey,
         name: t.name,
         price: t.price,
+        originalPrice: t.typeKey === 'single' ? ticketingDb.resolveOriginalComparisonFee(formattedEvt.slug, t.price) : null,
         remainingQuantity: t.remainingQuantity,
         admitsCount: t.admitsCount
       }))
     };
+    if (formattedEvt.ticketing.enabled && startingPrice !== null) {
+      formattedEvt.originalFee = originalStartingPrice;
+    }
   } catch (_) {
     formattedEvt.ticketing = { enabled: false, isAvailable: false, salesStatus: 'DISABLED' };
   }

@@ -853,7 +853,13 @@
           const venueStr = evt.venue || evt.venueName || (type === 'ONLINE' ? 'Online (Google Meet)' : 'New Delhi');
           const hasTicketingPrice = Boolean(evt.ticketing && evt.ticketing.enabled && evt.ticketing.startingPrice !== null && evt.ticketing.startingPrice !== undefined);
           const effectiveFee = hasTicketingPrice ? Number(evt.ticketing.startingPrice) : (evt.fee ? Number(evt.fee) : 0);
-          const feeStr = effectiveFee > 0 ? `₹${effectiveFee}` : 'Free';
+          const effectiveOriginalFee = hasTicketingPrice
+            ? (evt.ticketing.originalStartingPrice ? Number(evt.ticketing.originalStartingPrice) : null)
+            : (evt.originalFee ? Number(evt.originalFee) : null);
+          const hasDiscountDisplay = Boolean(effectiveOriginalFee && effectiveFee > 0 && effectiveOriginalFee > effectiveFee);
+          const feeHtml = hasDiscountDisplay
+            ? `<del style="text-decoration:line-through; text-decoration-thickness:1.5px; color:#8e8477; font-weight:500; font-size:0.88em; margin-right:6px; opacity:0.82;">₹${effectiveOriginalFee}</del><b style="color:#e4ad57; font-weight:800;">₹${effectiveFee}</b>`
+            : `<b>${effectiveFee > 0 ? `₹${effectiveFee}` : 'Free'}</b>`;
 
           const resolveEventsPageCta = (eventItem, regOpenFlag, isDoneFlag) => {
             if (eventItem.primaryCta && typeof eventItem.primaryCta === 'object') {
@@ -974,7 +980,7 @@
                   </div>
                   <div class="meta-row">
                     <i>🎟️</i>
-                    <div><b>${feeStr}</b> <span class="sub">${evt.earlyBirdFee ? `(Early Bird: ₹${evt.earlyBirdFee})` : ''}</span></div>
+                    <div>${feeHtml} <span class="sub">${evt.earlyBirdFee ? `(Early Bird: ₹${evt.earlyBirdFee})` : ''}</span></div>
                   </div>
                 </div>
 

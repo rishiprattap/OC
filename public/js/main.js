@@ -116,14 +116,32 @@
 
     const hasTicketingPrice = Boolean(evt.ticketing && evt.ticketing.enabled && evt.ticketing.startingPrice !== null && evt.ticketing.startingPrice !== undefined);
     const effectiveFee = hasTicketingPrice ? Number(evt.ticketing.startingPrice) : (evt.isPaid ? Number(evt.fee || 0) : 0);
+    const effectiveOriginalFee = hasTicketingPrice
+      ? (evt.ticketing.originalStartingPrice ? Number(evt.ticketing.originalStartingPrice) : null)
+      : (evt.originalFee ? Number(evt.originalFee) : null);
+    const hasDiscountDisplay = Boolean(effectiveOriginalFee && effectiveFee > 0 && effectiveOriginalFee > effectiveFee);
 
     const heroBadgeNotice = document.getElementById('heroBadgeNotice');
     if (heroBadgeNotice) {
+      heroBadgeNotice.textContent = '';
       if (evt.status === 'event_completed' || evt.isCompleted) {
         heroBadgeNotice.textContent = '✦ Event Concluded • Download official certificates & browse moments below';
         heroBadgeNotice.style.display = 'inline-block';
       } else if (evt.registrationOpen || (evt.ticketing && evt.ticketing.enabled && evt.ticketing.isAvailable)) {
-        heroBadgeNotice.textContent = `✦ Registrations Open • ${effectiveFee > 0 ? '₹' + effectiveFee : 'Free'} Entry • Limited Slots`;
+        if (hasDiscountDisplay) {
+          heroBadgeNotice.appendChild(document.createTextNode('✦ Registrations Open • '));
+          const strikeEl = document.createElement('del');
+          strikeEl.className = 'price-original-strike';
+          strikeEl.textContent = `₹${effectiveOriginalFee}`;
+          heroBadgeNotice.appendChild(strikeEl);
+          const discEl = document.createElement('strong');
+          discEl.className = 'price-discounted';
+          discEl.textContent = `₹${effectiveFee}`;
+          heroBadgeNotice.appendChild(discEl);
+          heroBadgeNotice.appendChild(document.createTextNode(' Entry • Limited Slots'));
+        } else {
+          heroBadgeNotice.textContent = `✦ Registrations Open • ${effectiveFee > 0 ? '₹' + effectiveFee : 'Free'} Entry • Limited Slots`;
+        }
         heroBadgeNotice.style.display = 'inline-block';
       } else {
         heroBadgeNotice.style.display = 'none';
@@ -151,7 +169,19 @@
 
     const metaFeeVal = document.getElementById('metaFeeVal');
     if (metaFeeVal) {
-      metaFeeVal.textContent = effectiveFee > 0 ? `₹${effectiveFee}` : 'FREE';
+      metaFeeVal.textContent = '';
+      if (hasDiscountDisplay) {
+        const strikeEl = document.createElement('del');
+        strikeEl.className = 'price-original-strike';
+        strikeEl.textContent = `₹${effectiveOriginalFee}`;
+        const discEl = document.createElement('span');
+        discEl.className = 'price-discounted';
+        discEl.textContent = `₹${effectiveFee}`;
+        metaFeeVal.appendChild(strikeEl);
+        metaFeeVal.appendChild(discEl);
+      } else {
+        metaFeeVal.textContent = effectiveFee > 0 ? `₹${effectiveFee}` : 'FREE';
+      }
     }
 
     // Registration Provider Notice

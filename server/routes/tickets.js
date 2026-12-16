@@ -103,7 +103,12 @@ router.get('/event/:slug', async (req, res) => {
         manualVerificationEnabled: ticketing.manualVerificationEnabled,
         allowCoupleSecondAttendee: ticketing.allowCoupleSecondAttendee,
         coupleSecondAttendeeRequired: ticketing.coupleSecondAttendeeRequired,
-        ticketTypes: ticketing.ticketTypes.filter(t => t.enabled),
+        ticketTypes: ticketing.ticketTypes
+          .filter(t => t.enabled)
+          .map(t => ({
+            ...t,
+            originalPrice: t.typeKey === 'single' ? ticketingDb.resolveOriginalComparisonFee(evt.slug, t.price) : null
+          })),
         availability: ticketing.availability
       }
     });
