@@ -174,14 +174,23 @@ router.get('/', async (req, res) => {
   try {
     const events = await all(`SELECT * FROM events ORDER BY is_active DESC, id DESC`);
     
-    // Attach registration counts for each event
+    // Attach registration + ticket booking counts for each event
     const results = await Promise.all(events.map(async (evt) => {
-      const [totalReg, pendingReg, approvedReg, ticketing] = await Promise.all([
+      const [totalReg, pendingReg, approvedReg, ticketing, ticketBookingSummary] = await Promise.all([
         get(`SELECT COUNT(*) as c FROM registrations WHERE event_id = ?`, [evt.slug]),
         get(`SELECT COUNT(*) as c FROM registrations WHERE event_id = ? AND reg_status = 'PENDING_VERIFICATION'`, [evt.slug]),
         get(`SELECT COUNT(*) as c FROM registrations WHERE event_id = ? AND reg_status = 'APPROVED'`, [evt.slug]),
-        ticketingDb.getEventTicketingConfig(evt.slug).catch(() => null)
+        ticketingDb.getEventTicketingConfig(evt.slug).catch(() => null),
+        ticketingDb.listBookingsAdmin({ eventSlug: evt.slug, page: 1, limit: 1 }).catch(() => null)
       ]);
+      const tStats = (ticketBookingSummary && ticketBookingSummary.stats) ? ticketBookingSummary.stats : {
+        totalBookings: 0,
+        awaitingPayments: 0,
+        paymentsUnderReview: 0,
+        approvedBookings: 0,
+        rejectedBookings: 0,
+        expiredRegistrations: 0
+      };
 
       let allowedCategories = [];
       try {
@@ -244,14 +253,19 @@ router.get('/', async (req, res) => {
         externalPlatformNotes: evt.external_platform_notes || '',
         externalOpenNewTab: evt.external_open_new_tab !== 0,
         allowedCategories,
-        registrationCount: totalReg?.c || 0,
-        pendingCount: pendingReg?.c || 0,
-        approvedCount: approvedReg?.c || 0,
+        registrationCount: Number(totalReg?.c || 0) + Number(tStats.totalBookings || 0),
+        pendingCount: Number(pendingReg?.c || 0) + Number(tStats.paymentsUnderReview || 0),
+        approvedCount: Number(approvedReg?.c || 0) + Number(tStats.approvedBookings || 0),
+        ticketBookingCount: Number(tStats.totalBookings || 0),
+        ticketUnderReviewCount: Number(tStats.paymentsUnderReview || 0),
+        ticketAwaitingPaymentCount: Number(tStats.awaitingPayments || 0),
+        ticketApprovedCount: Number(tStats.approvedBookings || 0),
+        ticketExpiredCount: Number(tStats.expiredRegistrations || 0),
         ticketing,
         stats: {
-          total: totalReg?.c || 0,
-          pending: pendingReg?.c || 0,
-          approved: approvedReg?.c || 0
+          total: Number(totalReg?.c || 0) + Number(tStats.totalBookings || 0),
+          pending: Number(pendingReg?.c || 0) + Number(tStats.paymentsUnderReview || 0),
+          approved: Number(approvedReg?.c || 0) + Number(tStats.approvedBookings || 0)
         },
         createdAt: evt.created_at,
         updatedAt: evt.updated_at

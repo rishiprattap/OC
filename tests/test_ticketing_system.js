@@ -877,6 +877,69 @@ async function runTicketingTests() {
       'TEST 8: Admin stats & sequential ticket totals persist accurately (5 tickets across 4 approved registrations)'
     );
 
+    // TEST 9: Admin Visibility Regression (Screenshot upload appears across All Events, Pending Under Review, Overview & Events APIs)
+    const visReg = await request({ method: 'POST', path: '/api/tickets/registrations' }, {
+      eventSlug: upgSlug,
+      customerName: 'Admin Visibility Check',
+      customerPhone: '9811100099',
+      customerEmail: 'vis.check@example.com',
+      city: 'Delhi',
+      ticketTypeKey: 'single',
+      quantity: 1,
+      performerSelectionMode: 'experience'
+    });
+    assert(visReg.status === 201 && visReg.json?.registrationId, 'TEST 9a: Registration created for Admin Visibility test');
+
+    const visProof = buildMultipart({}, [{ fieldname: 'screenshot', filename: 'vis.png', mimetype: 'image/png', content: VALID_PNG_BUF }]);
+    const visUpload = await request(
+      { method: 'POST', path: `/api/tickets/registrations/${visReg.json.statusToken}/payment-proof` },
+      visProof.body,
+      { 'Content-Type': visProof.contentType }
+    );
+    assert(visUpload.status === 200 && visUpload.json?.booking?.paymentStatus === 'PAYMENT_UNDER_REVIEW', 'TEST 9b: Screenshot uploaded transitions to PAYMENT_UNDER_REVIEW');
+
+    const [allEventsPending, allPendingGroup, adminOverviewRes, adminEventsRes, adminJsRes] = await Promise.all([
+      request({ method: 'GET', path: '/api/admin/tickets/bookings?paymentStatus=PAYMENT_UNDER_REVIEW' }, null, adminHeaders),
+      request({ method: 'GET', path: `/api/admin/tickets/bookings?eventSlug=${upgSlug}&paymentStatus=ALL_PENDING` }, null, adminHeaders),
+      request({ method: 'GET', path: `/api/admin/overview?eventId=${upgSlug}` }, null, adminHeaders),
+      request({ method: 'GET', path: '/api/admin/events' }, null, adminHeaders),
+      request({ method: 'GET', path: '/js/admin.js' })
+    ]);
+
+    assert(
+      allEventsPending.status === 200 &&
+      allEventsPending.json?.bookings?.some(b => b.bookingId === visReg.json.registrationId && b.hasScreenshot === true),
+      'TEST 9c: Registration with uploaded screenshot immediately appears in global Payment Under Review query (no eventSlug filter)'
+    );
+    assert(
+      allPendingGroup.status === 200 &&
+      allPendingGroup.json?.bookings?.some(b => b.bookingId === visReg.json.registrationId) &&
+      !allPendingGroup.json?.bookings?.some(b => b.paymentStatus === 'PAYMENT_APPROVED'),
+      'TEST 9d: ALL_PENDING filter includes unapproved/under-review/awaiting/expired and excludes approved'
+    );
+    assert(
+      adminOverviewRes.status === 200 &&
+      adminOverviewRes.json?.stats?.ticketBookings?.underReview >= 1 &&
+      adminOverviewRes.json?.stats?.pending >= 1,
+      'TEST 9e: /api/admin/overview includes ticketBookings.underReview in stats.pending'
+    );
+    const upgEventRow = (adminEventsRes.json?.events || []).find(e => e.slug === upgSlug);
+    assert(
+      adminEventsRes.status === 200 &&
+      upgEventRow &&
+      upgEventRow.ticketUnderReviewCount >= 1 &&
+      upgEventRow.registrationCount >= 5,
+      'TEST 9f: /api/admin/events surfaces ticketUnderReviewCount and total registrationCount'
+    );
+    assert(
+      adminJsRes.status === 200 &&
+      !adminJsRes.raw.includes("switchTab(") &&
+      !adminJsRes.raw.includes("tsEventFilter')?.value || activeAdminEventId") &&
+      adminJsRes.raw.includes('loadPendingTickets') &&
+      adminJsRes.raw.includes('hydrateTicketScreenshots'),
+      'TEST 9g: admin.js uses showTab, respects All Events dropdown without activeAdminEventId override, and loads pending ticket proofs'
+    );
+
   } finally {
     // Cleanup test records
     try {

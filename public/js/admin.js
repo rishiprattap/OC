@@ -226,11 +226,81 @@
   let eventsTabFilter = 'ALL';
   let cachedCertParticipants = [];
 
+  function isAnyAdminModalOpen() {
+    const modalIds = [
+      'detailModal', 'rejectModal', 'emailPreviewModal', 'confirmDialogModal',
+      'ticketBookingModal', 'ticketRejectModal', 'eventModal', 'duplicateEventModal',
+      'certModal', 'userDetailModal', 'promoCodeModal', 'promoRegistrationsModal', 'lightboxModal'
+    ];
+    return modalIds.some(id => {
+      const el = document.getElementById(id);
+      return el && el.style.display && el.style.display !== 'none';
+    });
+  }
+
+  let currentPendingTicketStatus = 'PAYMENT_UNDER_REVIEW';
+  let adminAutoRefreshStarted = false;
+
+  async function updateAdminNavBadges() {
+    try {
+      const res = await adminFetch('/api/admin/overview');
+      if (!res.ok) return;
+      const data = await res.json();
+      if (!data.success || !data.stats) return;
+
+      const tktUnderReview = Number(data.stats.ticketBookings?.underReview || 0);
+      const totalPending = Number(data.stats.pending || 0);
+
+      const pendingBadge = document.getElementById('navPendingBadge');
+      if (pendingBadge) {
+        pendingBadge.textContent = String(totalPending);
+        pendingBadge.style.display = totalPending > 0 ? 'inline-block' : 'none';
+      }
+
+      const tsBadge = document.getElementById('navTicketSalesBadge');
+      if (tsBadge) {
+        tsBadge.textContent = String(tktUnderReview);
+        tsBadge.style.display = tktUnderReview > 0 ? 'inline-block' : 'none';
+      }
+    } catch (_) {}
+  }
+
+  async function refreshActiveAdminData({ silent = true } = {}) {
+    if (!adminLayout || adminLayout.style.display === 'none') return;
+    if (silent && isAnyAdminModalOpen()) return;
+    updateAdminNavBadges();
+
+    const activeTabBtn = document.querySelector('.admin-nav-item.active');
+    const tabName = activeTabBtn ? activeTabBtn.getAttribute('data-tab') : 'overview';
+    if (tabName === 'overview') await loadOverview({ silent });
+    else if (tabName === 'events') {
+      await loadAdminEventsList();
+      renderEventsList(eventsTabFilter);
+    } else if (tabName === 'ticketSales') await loadTicketSales(currentTsPage, { silent });
+    else if (tabName === 'pending') await loadPendingTab({ silent });
+    else if (tabName === 'registrations') await loadRegistrations({ silent });
+    else if (tabName === 'approved') await loadFiltered('APPROVED', { silent });
+  }
+
+  function startAdminAutoRefresh() {
+    if (adminAutoRefreshStarted) return;
+    adminAutoRefreshStarted = true;
+    window.addEventListener('focus', () => refreshActiveAdminData({ silent: true }));
+    document.addEventListener('visibilitychange', () => {
+      if (!document.hidden) refreshActiveAdminData({ silent: true });
+    });
+    setInterval(() => {
+      if (!document.hidden) refreshActiveAdminData({ silent: true });
+    }, 10000);
+  }
+
   function showDashboard() {
     if (authOverlay) authOverlay.style.display = 'none';
     if (adminLayout) adminLayout.style.display = 'flex';
+    startAdminAutoRefresh();
     loadAdminEventsList().then(() => {
       loadOverview();
+      updateAdminNavBadges();
     });
   }
 
@@ -241,6 +311,8 @@
     if (regFilter) regFilter.value = activeAdminEventId;
     const tsFilter = document.getElementById('tsEventFilter');
     if (tsFilter) tsFilter.value = activeAdminEventId;
+    const pendingTktFilter = document.getElementById('pendingTicketEventFilter');
+    if (pendingTktFilter) pendingTktFilter.value = activeAdminEventId;
     const certFilter = document.getElementById('certEventFilter');
     if (certFilter) certFilter.value = activeAdminEventId;
     const certEmailFilter = document.getElementById('certEmailEventFilter');
@@ -396,7 +468,7 @@
     else if (tabName === 'events') loadEventsTab();
     else if (tabName === 'ticketSales') loadTicketSales(1);
     else if (tabName === 'registrations') loadRegistrations();
-    else if (tabName === 'pending') loadFiltered('VERIFIED');
+    else if (tabName === 'pending') loadPendingTab();
     else if (tabName === 'approved') loadFiltered('APPROVED');
     else if (tabName === 'users') loadUsersTab();
     else if (tabName === 'promoCodes') loadPromoCodesTab();
@@ -405,13 +477,20 @@
     else if (tabName === 'gallery') loadAdminGallery();
   };
 
+  window.openPendingUnderReview = function () {
+    currentPendingTicketStatus = 'PAYMENT_UNDER_REVIEW';
+    showTab('pending');
+  };
+
   // ── Overview Stats ────────────────────────────────────────────────────────────
-  window.loadOverview = async function () {
+  window.loadOverview = async function ({ silent = false } = {}) {
     const statIds = ['statTotal', 'statPendingVerif', 'statApproved', 'statRejected', 'statRevenue', 'statCheckedIn'];
-    statIds.forEach(id => {
-      const el = document.getElementById(id);
-      if (el) el.innerHTML = '<span style="opacity:0.5; font-size:18px;">…</span>';
-    });
+    if (!silent) {
+      statIds.forEach(id => {
+        const el = document.getElementById(id);
+        if (el) el.innerHTML = '<span style="opacity:0.5; font-size:18px;">…</span>';
+      });
+    }
 
     try {
       let url = '/api/admin/overview';
@@ -422,10 +501,12 @@
       if (res.status === 401) { showLoginOverlay(); return; }
       const data = await res.json();
       if (!res.ok || !data.success) {
-        statIds.forEach(id => {
-          const el = document.getElementById(id);
-          if (el) el.innerHTML = '<span style="color:#e26947; font-size:15px;">Error</span>';
-        });
+        if (!silent) {
+          statIds.forEach(id => {
+            const el = document.getElementById(id);
+            if (el) el.innerHTML = '<span style="color:#e26947; font-size:15px;">Error</span>';
+          });
+        }
         return;
       }
       const s = data.stats || {};
@@ -435,6 +516,30 @@
       setText('statRejected', s.rejected ?? 0);
       setText('statRevenue', `₹${Number(s.totalRevenue ?? s.revenue ?? 0).toLocaleString('en-IN')}`);
       setText('statCheckedIn', s.checkedIn ?? 0);
+
+      const tktStats = s.ticketBookings || {};
+      const tktUnderReview = Number(tktStats.underReview || 0);
+      const tktAwaiting = Number(tktStats.awaitingPayment || 0);
+      const tktExpired = Number(tktStats.expired || 0);
+      const tktAlert = document.getElementById('overviewTicketAlertBanner');
+      if (tktAlert) {
+        if (tktUnderReview > 0 || tktAwaiting > 0 || tktExpired > 0) {
+          tktAlert.style.display = 'flex';
+          setText(
+            'overviewTicketAlertTitle',
+            tktUnderReview > 0
+              ? `🔔 ${tktUnderReview} Payment Screenshot${tktUnderReview > 1 ? 's' : ''} Waiting for Approval`
+              : '🎟️ Ticket Registration Payment Activity'
+          );
+          const parts = [];
+          if (tktUnderReview > 0) parts.push(`${tktUnderReview} payment under review`);
+          if (tktAwaiting > 0) parts.push(`${tktAwaiting} awaiting payment`);
+          if (tktExpired > 0) parts.push(`${tktExpired} expired`);
+          setText('overviewTicketAlertBody', `Active ticket registrations: ${parts.join(' · ')}.`);
+        } else {
+          tktAlert.style.display = 'none';
+        }
+      }
 
       const subtitleEl = document.getElementById('overviewEventSubtitle');
       const found = adminEvents.find(e => e.slug === activeAdminEventId);
@@ -478,17 +583,68 @@
   }
 
   // ── Load Registrations ────────────────────────────────────────────────────────
-  window.loadRegistrations = async function () {
+  window.loadRegistrations = async function ({ silent = false } = {}) {
     const search = document.getElementById('searchInput')?.value.trim() || '';
     const status = document.getElementById('statusFilter')?.value || 'ALL';
     const category = document.getElementById('regCategoryFilter')?.value || 'ALL';
     const checkedIn = document.getElementById('regCheckinFilter')?.value || 'ALL';
-    await fetchAndRenderTable({ search, status, category, checkedIn, containerId: 'regTableWrapper' });
+    await Promise.all([
+      loadRegistrationsTicketBookings({ silent }),
+      fetchAndRenderTable({ search, status, category, checkedIn, containerId: 'regTableWrapper', silent })
+    ]);
   };
 
-  async function loadFiltered(status) {
+  async function loadFiltered(status, { silent = false } = {}) {
     const containerId = status === 'VERIFIED' ? 'pendingTableWrapper' : 'approvedTableWrapper';
-    await fetchAndRenderTable({ status, containerId });
+    await fetchAndRenderTable({ status, containerId, silent });
+  }
+
+  function mapRegFilterToTicketStatus(statusVal) {
+    const s = String(statusVal || 'ALL').toUpperCase();
+    if (s === 'VERIFIED' || s === 'PENDING_VERIFICATION') return 'PAYMENT_UNDER_REVIEW';
+    if (s === 'APPROVED') return 'PAYMENT_APPROVED';
+    if (s === 'REJECTED' || s === 'REVOKED') return 'PAYMENT_REJECTED';
+    return 'ALL';
+  }
+
+  async function loadRegistrationsTicketBookings({ silent = false } = {}) {
+    const wrapper = document.getElementById('regTicketBookingsWrapper');
+    if (!wrapper) return;
+    if (!silent) wrapper.innerHTML = '<div class="empty-state"><p>Loading ticket registrations…</p></div>';
+
+    try {
+      const regEvEl = document.getElementById('regEventFilter');
+      const eventVal = regEvEl ? regEvEl.value : '';
+      const search = document.getElementById('searchInput')?.value.trim() || '';
+      const status = document.getElementById('statusFilter')?.value || 'ALL';
+
+      const params = new URLSearchParams();
+      if (eventVal) params.set('eventSlug', eventVal);
+      if (search) params.set('search', search);
+      const tktStatus = mapRegFilterToTicketStatus(status);
+      if (tktStatus !== 'ALL') params.set('paymentStatus', tktStatus);
+      params.set('page', '1');
+      params.set('limit', '50');
+
+      const res = await adminFetch(`/api/admin/tickets/bookings?${params.toString()}`);
+      if (res.status === 401) { showLoginOverlay(); return; }
+      const data = await res.json();
+      if (!res.ok || !data.success) {
+        wrapper.innerHTML = `<div class="empty-state"><p style="color:#e26947;">${escHtml(data.error || 'Failed to load ticket registrations.')}</p></div>`;
+        return;
+      }
+
+      const bookings = data.bookings || [];
+      if (!bookings.length) {
+        wrapper.innerHTML = '<div class="empty-state"><p>No ticket registrations match your current filters.</p></div>';
+        return;
+      }
+
+      wrapper.innerHTML = renderTicketBookingsTableHtml(bookings);
+      hydrateTicketScreenshots(wrapper, bookings);
+    } catch (err) {
+      wrapper.innerHTML = '<div class="empty-state"><p style="color:#e26947;">Network error loading ticket registrations.</p></div>';
+    }
   }
 
   function populateRegistrationCategories(regs) {
@@ -515,13 +671,13 @@
     }
   }
 
-  async function fetchAndRenderTable({ search, status, category, checkedIn, containerId }) {
+  async function fetchAndRenderTable({ search, status, category, checkedIn, containerId, silent = false }) {
     const container = document.getElementById(containerId);
     if (!container) return;
-    container.innerHTML = '<div class="empty-state"><p>Loading…</p></div>';
+    if (!silent) container.innerHTML = '<div class="empty-state"><p>Loading…</p></div>';
 
     const regStatIds = ['regStatTotal', 'regStatPending', 'regStatApproved', 'regStatRejected', 'regStatRevenue', 'regStatCheckedIn'];
-    if (containerId === 'regTableWrapper') {
+    if (containerId === 'regTableWrapper' && !silent) {
       regStatIds.forEach(id => {
         const el = document.getElementById(id);
         if (el) el.innerHTML = '<span style="opacity:0.5; font-size:18px;">…</span>';
@@ -530,7 +686,8 @@
 
     try {
       let url = '/api/admin/registrations?limit=500';
-      const eventFilterVal = document.getElementById('regEventFilter')?.value || activeAdminEventId;
+      const regEvEl = document.getElementById('regEventFilter');
+      const eventFilterVal = regEvEl ? regEvEl.value : '';
       if (eventFilterVal && eventFilterVal !== 'ALL') url += `&eventId=${encodeURIComponent(eventFilterVal)}`;
       if (status && status !== 'ALL') url += `&status=${encodeURIComponent(status)}`;
       if (category && category !== 'ALL') url += `&category=${encodeURIComponent(category)}`;
@@ -643,7 +800,8 @@
     }
 
     try {
-      const eventFilterVal = overrides.eventId !== undefined ? overrides.eventId : (document.getElementById('regEventFilter')?.value || activeAdminEventId);
+      const regEvEl = document.getElementById('regEventFilter');
+      const eventFilterVal = overrides.eventId !== undefined ? overrides.eventId : (regEvEl ? regEvEl.value : '');
       const status = overrides.status !== undefined ? overrides.status : (document.getElementById('statusFilter')?.value || 'ALL');
       const category = overrides.category !== undefined ? overrides.category : (document.getElementById('regCategoryFilter')?.value || 'ALL');
       const checkedIn = overrides.checkedIn !== undefined ? overrides.checkedIn : (document.getElementById('regCheckinFilter')?.value || 'ALL');
@@ -2903,7 +3061,7 @@
         }
 
         // Update dropdowns
-        const selects = ['globalEventSelect', 'regEventFilter', 'tsEventFilter', 'certEventFilter', 'customEmailEventFilter', 'certEmailEventFilter', 'adminGalleryUploadEvent'];
+        const selects = ['globalEventSelect', 'regEventFilter', 'tsEventFilter', 'pendingTicketEventFilter', 'certEventFilter', 'customEmailEventFilter', 'certEmailEventFilter', 'adminGalleryUploadEvent'];
         selects.forEach(id => {
           const el = document.getElementById(id);
           if (!el) return;
@@ -3046,6 +3204,12 @@
               <div class="event-meta-item"><span>📍</span> ${escHtml(evt.venue || 'Online')}, <b>${escHtml(evt.city || 'Online')}</b></div>
               <div class="event-meta-item"><span>🎟️</span> <b>${evt.fee ? ('₹' + evt.fee) : 'Free'}</b></div>
               <div class="event-meta-item"><span>👥</span> Registrations: <b style="color:#e4ad57;">${evt.registrationCount || 0}</b> (${evt.approvedCount || 0} approved)</div>
+              ${evt.ticketUnderReviewCount > 0 ? `
+                <div class="event-meta-item"><span class="status-pill status-VERIFIED" style="font-size:10.5px;">🔍 ${evt.ticketUnderReviewCount} Payment Under Review</span></div>
+              ` : ''}
+              ${evt.ticketAwaitingPaymentCount > 0 ? `
+                <div class="event-meta-item"><span class="status-pill status-VERIFIED" style="font-size:10.5px; background:rgba(228,173,87,0.12); color:#e4ad57;">⏳ ${evt.ticketAwaitingPaymentCount} Awaiting Payment</span></div>
+              ` : ''}
               ${evt.registrationProvider === 'external' ? `
                 <div class="event-meta-item"><span>🌐</span> Provider: <b style="color:#6edb8c;">${escHtml(evt.externalPlatformName || 'External Platform')}</b></div>
               ` : ''}
@@ -3056,7 +3220,7 @@
                 ${isSelectedContext ? '✓ Managing Event' : 'Manage Event'}
               </button>
 
-              <button type="button" class="action-btn btn-view" onclick="openEventRegistrationsView('${evt.slug}', ${Boolean(evt.ticketing && evt.ticketing.enabled)})">
+              <button type="button" class="action-btn btn-view" onclick="openEventRegistrationsView('${evt.slug}', ${Boolean((evt.ticketing && evt.ticketing.enabled) || (evt.ticketBookingCount > 0))})">
                 🎟️ Registrations
               </button>
 
@@ -5808,7 +5972,8 @@
 
   function buildTicketSalesQueryParams(page = 1) {
     const params = new URLSearchParams();
-    const ev = document.getElementById('tsEventFilter')?.value || activeAdminEventId || '';
+    const tsEl = document.getElementById('tsEventFilter');
+    const ev = tsEl ? tsEl.value : '';
     const search = document.getElementById('tsSearchInput')?.value.trim() || '';
     const tType = document.getElementById('tsTypeFilter')?.value || 'ALL';
     const pStatus = document.getElementById('tsPaymentStatusFilter')?.value || 'ALL';
@@ -5847,19 +6012,193 @@
     if (hasTicketing) {
       const tsEvSel = document.getElementById('tsEventFilter');
       if (tsEvSel) tsEvSel.value = slug;
-      switchTab('ticketSales');
+      showTab('ticketSales');
     } else {
       const regEvSel = document.getElementById('regEventFilter');
       if (regEvSel) regEvSel.value = slug;
-      switchTab('registrations');
+      showTab('registrations');
     }
   };
 
-  window.loadTicketSales = async function (page = 1) {
+  function hydrateTicketScreenshots(container, bookings) {
+    if (!container || !Array.isArray(bookings)) return;
+    bookings.forEach(b => {
+      if (!b.hasScreenshot) return;
+      const version = b.paymentSubmittedAt || b.updatedAt || '1';
+      const holder = container.querySelector(`[data-ticket-thumb="${b.bookingId}"]`);
+      if (!holder) return;
+      fetchProtectedScreenshotMedia(b.bookingId, version).then(media => {
+        if (!holder.isConnected) return;
+        const isPdf = (media.mime || b.screenshotMime || '').includes('pdf');
+        if (isPdf) {
+          holder.innerHTML = `<button type="button" class="action-btn btn-view" style="font-size:11px; padding:4px 8px;" onclick="viewTicketScreenshot('${escHtml(b.bookingId)}', '${escHtml(b.screenshotMime || '')}', '${escHtml(version)}')">📄 PDF Proof</button>`;
+        } else {
+          holder.innerHTML = `<img src="${media.objUrl}" alt="Proof" title="Click to enlarge screenshot" style="width:58px; height:42px; object-fit:cover; border-radius:6px; border:1px solid #3a3227; cursor:zoom-in; display:block;" onclick="viewTicketScreenshot('${escHtml(b.bookingId)}', '${escHtml(b.screenshotMime || '')}', '${escHtml(version)}')" />`;
+        }
+      }).catch(() => {
+        if (holder.isConnected) {
+          holder.innerHTML = `<button type="button" class="action-btn btn-view" style="font-size:11px;" onclick="viewTicketScreenshot('${escHtml(b.bookingId)}', '${escHtml(b.screenshotMime || '')}', '${escHtml(version)}')">View</button>`;
+        }
+      });
+    });
+  }
+
+  function renderTicketBookingsTableHtml(list) {
+    let html = `
+      <table class="reg-table">
+        <thead>
+          <tr>
+            <th>Registration ID</th>
+            <th>Participant Name</th>
+            <th>Email</th>
+            <th>Phone</th>
+            <th>Ticket Category</th>
+            <th>Qty</th>
+            <th>Amount</th>
+            <th>Screenshot</th>
+            <th>Submitted / Registered</th>
+            <th>Payment Status</th>
+            <th>Ticket Serial</th>
+            <th>Actions</th>
+          </tr>
+        </thead>
+        <tbody>
+    `;
+
+    list.forEach(b => {
+      const pStat = String(b.paymentStatus || '').toUpperCase();
+      const bStat = String(b.bookingStatus || '').toUpperCase();
+      const isApproved = ['PAYMENT_APPROVED', 'PAID'].includes(pStat) || ['PAYMENT_APPROVED', 'CONFIRMED'].includes(bStat);
+      const isRejected = ['PAYMENT_REJECTED', 'REJECTED'].includes(pStat);
+      const isExpired = pStat === 'PAYMENT_EXPIRED' || bStat === 'PAYMENT_EXPIRED';
+      const isUnderReview = ['PAYMENT_UNDER_REVIEW', 'PENDING'].includes(pStat) || bStat === 'PAYMENT_UNDER_REVIEW';
+      const canApprove = !isApproved && !isExpired && !isRejected && (isUnderReview || b.hasScreenshot);
+      const canReject = !isApproved && !isExpired && !isRejected && (isUnderReview || b.hasScreenshot || pStat === 'AWAITING_PAYMENT');
+      const serialText = (b.ticketSerials && b.ticketSerials.length) ? b.ticketSerials.join(', ') : (b.ticketId || '—');
+      const proofVersion = b.paymentSubmittedAt || b.updatedAt || '1';
+      const submittedDisplay = b.paymentSubmittedAt
+        ? `<div style="color:#f7eee1;">${formatDate(b.paymentSubmittedAt)}</div><div style="font-size:10.5px; color:#8e8477;">Reg: ${formatDate(b.createdAt)}</div>`
+        : `<div style="color:#8e8477;">${formatDate(b.createdAt)}</div><div style="font-size:10.5px; color:#6d6459;">Not uploaded</div>`;
+
+      html += `
+        <tr>
+          <td class="id-cell">
+            <div>${escHtml(b.registrationId || b.bookingId)}</div>
+            <div style="font-size:10.5px; color:#8e8477; font-weight:normal;">${escHtml(b.eventName || b.eventSlug)}</div>
+            ${b.utrNumber ? `<div style="font-size:10.5px; color:#e4ad57; font-family:monospace;">UTR: ${escHtml(b.utrNumber)}</div>` : ''}
+          </td>
+          <td class="name-cell">
+            <div>${escHtml(b.customerName)}</div>
+            ${b.city ? `<div style="font-size:11px; color:#8e8477; font-weight:normal;">📍 ${escHtml(b.city)}${b.instagram ? ` · @${escHtml(b.instagram)}` : ''}</div>` : (b.instagram ? `<div style="font-size:11px; color:#e4ad57; font-weight:normal;">@${escHtml(b.instagram)}</div>` : '')}
+            ${b.secondAttendeeName ? `<div style="font-size:11px; color:#8e8477; font-weight:normal;">+ ${escHtml(b.secondAttendeeName)}</div>` : ''}
+          </td>
+          <td style="font-size:12px;">${escHtml(b.customerEmail)}</td>
+          <td>${escHtml(b.customerPhone)}</td>
+          <td>${escHtml(b.ticketTypeName)}</td>
+          <td style="text-align:center; font-weight:700;">${Number(b.quantity || 1)}</td>
+          <td style="font-weight:800; color:#e4ad57;">₹${Number(b.totalAmount || 0).toLocaleString('en-IN')}</td>
+          <td>
+            ${b.hasScreenshot
+              ? `<div data-ticket-thumb="${escHtml(b.bookingId)}"><span style="font-size:11px; color:#8e8477;">Loading…</span></div>`
+              : `<span style="font-size:11px; color:#6d6459;">No proof yet</span>`}
+          </td>
+          <td style="font-size:11.5px;">${submittedDisplay}</td>
+          <td>${formatTicketStatusBadge(pStat)}</td>
+          <td style="font-family:monospace; font-weight:800; color:${isApproved ? '#6edb8c' : '#8e8477'};">${escHtml(serialText)}</td>
+          <td>
+            <div style="display:flex; gap:6px; flex-wrap:wrap;">
+              <button type="button" class="action-btn btn-view" onclick="openTicketBookingModal('${escHtml(b.bookingId)}')">Details</button>
+              ${b.hasScreenshot ? `<button type="button" class="action-btn btn-view" onclick="viewTicketScreenshot('${escHtml(b.bookingId)}', '${escHtml(b.screenshotMime || '')}', '${escHtml(proofVersion)}')">Screenshot</button>` : ''}
+              ${isApproved ? `<button type="button" class="action-btn btn-approve" onclick="openTicketBookingModal('${escHtml(b.bookingId)}')">Ticket Preview</button>` : ''}
+              ${canApprove ? `<button type="button" class="action-btn btn-approve" onclick="approveTicketBooking('${escHtml(b.bookingId)}')">Approve</button>` : ''}
+              ${canReject ? `<button type="button" class="action-btn btn-reject" onclick="openTicketRejectModal('${escHtml(b.bookingId)}')">Reject</button>` : ''}
+              ${isExpired ? `<button type="button" class="action-btn btn-approve" onclick="reopenExpiredTicketBooking('${escHtml(b.bookingId)}')">↻ Reopen</button>` : ''}
+              <button type="button" class="action-btn btn-view" onclick="resendTicketBookingEmail('${escHtml(b.bookingId)}')">Resend Email</button>
+            </div>
+          </td>
+        </tr>
+      `;
+    });
+
+    html += '</tbody></table>';
+    return html;
+  }
+
+  window.setPendingTicketFilter = function (status) {
+    currentPendingTicketStatus = status || 'PAYMENT_UNDER_REVIEW';
+    [
+      ['subnavPendingUnderReview', 'PAYMENT_UNDER_REVIEW'],
+      ['subnavPendingAwaiting', 'AWAITING_PAYMENT'],
+      ['subnavPendingExpired', 'PAYMENT_EXPIRED'],
+      ['subnavPendingAllTickets', 'ALL_PENDING']
+    ].forEach(([btnId, val]) => {
+      const btn = document.getElementById(btnId);
+      if (btn) btn.classList.toggle('active', currentPendingTicketStatus === val);
+    });
+    loadPendingTickets();
+  };
+
+  window.loadPendingTickets = async function ({ silent = false } = {}) {
+    const wrapper = document.getElementById('pendingTicketsWrapper');
+    if (!wrapper) return;
+    if (!silent) wrapper.innerHTML = '<div class="empty-state"><p>Loading pending ticket payments…</p></div>';
+
+    try {
+      const evEl = document.getElementById('pendingTicketEventFilter');
+      const evSlug = evEl ? evEl.value : '';
+      const params = new URLSearchParams();
+      if (evSlug) params.set('eventSlug', evSlug);
+      params.set('paymentStatus', currentPendingTicketStatus || 'PAYMENT_UNDER_REVIEW');
+      params.set('page', '1');
+      params.set('limit', '100');
+
+      const res = await adminFetch(`/api/admin/tickets/bookings?${params.toString()}`);
+      if (res.status === 401) { showLoginOverlay(); return; }
+      const data = await res.json();
+      if (!res.ok || !data.success) {
+        wrapper.innerHTML = `<div class="empty-state"><p style="color:#e26947;">${escHtml(data.error || 'Failed to load pending payments.')}</p></div>`;
+        return;
+      }
+
+      const s = data.stats || {};
+      const underRev = Number(s.paymentsUnderReview ?? s.pendingVerification ?? 0);
+      const awaiting = Number(s.awaitingPayments ?? 0);
+      const expired = Number(s.expiredRegistrations ?? 0);
+      setText('countPendingUnderReview', underRev);
+      setText('countPendingAwaiting', awaiting);
+      setText('countPendingExpired', expired);
+      setText('countPendingAllTickets', underRev + awaiting + expired);
+
+      const list = data.bookings || [];
+      if (!list.length) {
+        const label = currentPendingTicketStatus === 'PAYMENT_UNDER_REVIEW'
+          ? 'payment screenshots under review'
+          : (currentPendingTicketStatus === 'AWAITING_PAYMENT'
+              ? 'registrations awaiting payment'
+              : (currentPendingTicketStatus === 'PAYMENT_EXPIRED' ? 'expired ticket registrations' : 'pending ticket registrations'));
+        wrapper.innerHTML = `<div class="empty-state"><p>No ${label} right now.</p></div>`;
+        return;
+      }
+
+      wrapper.innerHTML = renderTicketBookingsTableHtml(list);
+      hydrateTicketScreenshots(wrapper, list);
+    } catch (err) {
+      wrapper.innerHTML = '<div class="empty-state"><p style="color:#e26947;">Network error loading pending ticket payments.</p></div>';
+    }
+  };
+
+  window.loadPendingTab = async function ({ silent = false } = {}) {
+    await Promise.all([
+      loadPendingTickets({ silent }),
+      loadFiltered('VERIFIED', { silent })
+    ]);
+  };
+
+  window.loadTicketSales = async function (page = 1, { silent = false } = {}) {
     currentTsPage = page;
     const wrapper = document.getElementById('tsTableWrapper');
     if (!wrapper) return;
-    wrapper.innerHTML = '<div class="empty-state"><p>Loading ticket registrations…</p></div>';
+    if (!silent) wrapper.innerHTML = '<div class="empty-state"><p>Loading ticket registrations…</p></div>';
 
     try {
       const qs = buildTicketSalesQueryParams(page).toString();
@@ -5891,71 +6230,8 @@
         return;
       }
 
-      let html = `
-        <table class="reg-table">
-          <thead>
-            <tr>
-              <th>Registration ID</th>
-              <th>Participant Name</th>
-              <th>Phone</th>
-              <th>Email</th>
-              <th>Ticket Category</th>
-              <th>Amount</th>
-              <th>Registration Date</th>
-              <th>Payment Status</th>
-              <th>Ticket Serial Number</th>
-              <th>Actions</th>
-            </tr>
-          </thead>
-          <tbody>
-      `;
-
-      list.forEach(b => {
-        const pStat = String(b.paymentStatus || '').toUpperCase();
-        const isApproved = ['PAYMENT_APPROVED', 'PAID'].includes(pStat) || ['PAYMENT_APPROVED', 'CONFIRMED'].includes(String(b.bookingStatus || '').toUpperCase());
-        const isExpired = pStat === 'PAYMENT_EXPIRED';
-        const isUnderReview = ['PAYMENT_UNDER_REVIEW', 'PENDING'].includes(pStat);
-        const canApproveOrReject = !isApproved && !isExpired && (isUnderReview || b.hasScreenshot);
-        const serialText = (b.ticketSerials && b.ticketSerials.length) ? b.ticketSerials.join(', ') : (b.ticketId || '—');
-
-        html += `
-          <tr>
-            <td class="id-cell">
-              <div>${escHtml(b.registrationId || b.bookingId)}</div>
-              ${b.utrNumber ? `<div style="font-size:10.5px; color:#8e8477; font-family:monospace;">UTR: ${escHtml(b.utrNumber)}</div>` : ''}
-            </td>
-            <td class="name-cell">
-              <div>${escHtml(b.customerName)}</div>
-              ${b.city ? `<div style="font-size:11px; color:#8e8477;">📍 ${escHtml(b.city)}${b.instagram ? ` · @${escHtml(b.instagram)}` : ''}</div>` : (b.instagram ? `<div style="font-size:11px; color:#e4ad57;">@${escHtml(b.instagram)}</div>` : '')}
-              ${b.secondAttendeeName ? `<div style="font-size:11px; color:#8e8477;">+ ${escHtml(b.secondAttendeeName)}</div>` : ''}
-            </td>
-            <td>${escHtml(b.customerPhone)}</td>
-            <td style="font-size:12px;">${escHtml(b.customerEmail)}</td>
-            <td>
-              <div>${escHtml(b.ticketTypeName)}</div>
-              <div style="font-size:11px; color:#8e8477;">Qty: <strong>${b.quantity}</strong></div>
-            </td>
-            <td style="font-weight:800; color:#e4ad57;">₹${Number(b.totalAmount || 0).toLocaleString('en-IN')}</td>
-            <td style="font-size:11.5px; color:#8e8477;">${formatDate(b.createdAt)}</td>
-            <td>${formatTicketStatusBadge(pStat)}</td>
-            <td style="font-family:monospace; font-weight:800; color:${isApproved ? '#6edb8c' : '#8e8477'};">${escHtml(serialText)}</td>
-            <td>
-              <div style="display:flex; gap:6px; flex-wrap:wrap;">
-                <button type="button" class="action-btn btn-view" onclick="openTicketBookingModal('${escHtml(b.bookingId)}')">Details</button>
-                ${b.hasScreenshot ? `<button type="button" class="action-btn btn-view" onclick="viewTicketScreenshot('${escHtml(b.bookingId)}', '${escHtml(b.screenshotMime || '')}')">Screenshot</button>` : ''}
-                ${isApproved ? `<button type="button" class="action-btn btn-approve" onclick="openTicketBookingModal('${escHtml(b.bookingId)}')">Ticket Preview</button>` : ''}
-                ${canApproveOrReject ? `<button type="button" class="action-btn btn-approve" onclick="approveTicketBooking('${escHtml(b.bookingId)}')">Approve</button>` : ''}
-                ${canApproveOrReject ? `<button type="button" class="action-btn btn-reject" onclick="openTicketRejectModal('${escHtml(b.bookingId)}')">Reject</button>` : ''}
-                ${isExpired ? `<button type="button" class="action-btn btn-approve" onclick="reopenExpiredTicketBooking('${escHtml(b.bookingId)}')">↻ Reopen</button>` : ''}
-                <button type="button" class="action-btn btn-view" onclick="resendTicketBookingEmail('${escHtml(b.bookingId)}')">Resend Email</button>
-              </div>
-            </td>
-          </tr>
-        `;
-      });
-
-      html += '</tbody></table>';
-      wrapper.innerHTML = html;
+      wrapper.innerHTML = renderTicketBookingsTableHtml(list);
+      hydrateTicketScreenshots(wrapper, list);
 
       const pg = data.pagination || { page: 1, totalPages: 1, total: list.length };
       document.getElementById('tsPaginationBar').innerHTML = `
@@ -5970,21 +6246,22 @@
     }
   };
 
-  async function fetchProtectedScreenshotMedia(bookingId) {
-    if (screenshotBlobCache.has(bookingId)) return screenshotBlobCache.get(bookingId);
+  async function fetchProtectedScreenshotMedia(bookingId, version = '') {
+    const cacheKey = `${bookingId}:${version || 'latest'}`;
+    if (screenshotBlobCache.has(cacheKey)) return screenshotBlobCache.get(cacheKey);
     const res = await adminFetch(`/api/admin/tickets/bookings/${encodeURIComponent(bookingId)}/screenshot`);
     if (!res.ok) throw new Error('Could not load payment proof');
     const blob = await res.blob();
     const mime = res.headers.get('content-type') || blob.type || 'image/jpeg';
     const objUrl = URL.createObjectURL(blob);
     const entry = { objUrl, mime };
-    screenshotBlobCache.set(bookingId, entry);
+    screenshotBlobCache.set(cacheKey, entry);
     return entry;
   }
 
-  window.viewTicketScreenshot = async function (bookingId, hintMime = '') {
+  window.viewTicketScreenshot = async function (bookingId, hintMime = '', version = '') {
     try {
-      const media = await fetchProtectedScreenshotMedia(bookingId);
+      const media = await fetchProtectedScreenshotMedia(bookingId, version);
       const isPdf = (media.mime || hintMime || '').includes('pdf');
       if (isPdf) {
         window.open(media.objUrl, '_blank', 'noopener');
@@ -6074,7 +6351,7 @@
       `;
 
       if (b.hasScreenshot) {
-        fetchProtectedScreenshotMedia(b.bookingId).then(media => {
+        fetchProtectedScreenshotMedia(b.bookingId, b.paymentSubmittedAt || b.updatedAt || '1').then(media => {
           const holder = document.getElementById('tbScreenshotHolder');
           if (!holder) return;
           if ((media.mime || b.screenshotMime || '').includes('pdf')) {
@@ -6130,6 +6407,17 @@
     }
   };
 
+  async function refreshAfterTicketAction() {
+    updateAdminNavBadges();
+    await Promise.all([
+      loadTicketSales(currentTsPage, { silent: true }),
+      loadPendingTickets({ silent: true }),
+      loadRegistrations({ silent: true }),
+      loadOverview({ silent: true }),
+      loadAdminEventsList().then(() => renderEventsList(eventsTabFilter))
+    ]);
+  }
+
   window.reopenExpiredTicketBooking = function (bookingId) {
     openConfirmModal({
       title: 'Reopen Expired Registration',
@@ -6145,7 +6433,7 @@
           const data = await res.json();
           if (!res.ok || !data.success) return alert(data.error || 'Failed to reopen registration.');
           closeTicketBookingModal();
-          await loadTicketSales(currentTsPage);
+          await refreshAfterTicketAction();
           alert(data.message || 'Registration reopened!');
         } catch (_) {
           alert('Network error reopening registration.');
@@ -6186,7 +6474,7 @@
             return;
           }
           closeTicketBookingModal();
-          await loadTicketSales(currentTsPage);
+          await refreshAfterTicketAction();
           alert(data.message || 'Payment approved and ticket issued!');
         } catch (err) {
           alert('Network error approving booking.');
@@ -6232,7 +6520,7 @@
       }
       closeTicketRejectModal();
       closeTicketBookingModal();
-      await loadTicketSales(currentTsPage);
+      await refreshAfterTicketAction();
       alert(data.message || 'Booking rejected.');
     } catch (err) {
       alert('Network error rejecting booking.');

@@ -1032,12 +1032,14 @@
         </button>
         <button class="admin-nav-item" data-tab="ticketSales" onclick="showTab('ticketSales')">
           <span class="nav-icon">🎟️</span><span class="nav-label">Ticket Sales</span>
+          <span id="navTicketSalesBadge" style="display:none; margin-left:auto; background:#e4ad57; color:#0d0c0a; font-size:10px; font-weight:800; padding:2px 7px; border-radius:999px;">0</span>
         </button>
         <button class="admin-nav-item" data-tab="registrations" onclick="showTab('registrations')">
           <span class="nav-icon">📋</span><span class="nav-label">Registrations</span>
         </button>
         <button class="admin-nav-item" data-tab="pending" onclick="showTab('pending')">
           <span class="nav-icon">⏳</span><span class="nav-label">Pending</span>
+          <span id="navPendingBadge" style="display:none; margin-left:auto; background:#e4ad57; color:#0d0c0a; font-size:10px; font-weight:800; padding:2px 7px; border-radius:999px;">0</span>
         </button>
         <button class="admin-nav-item" data-tab="approved" onclick="showTab('approved')">
           <span class="nav-icon">✓</span><span class="nav-label">Approved</span>
@@ -1114,9 +1116,21 @@
           <div class="stat-card"><div class="stat-label">Checked In</div><div class="stat-value green" id="statCheckedIn">—</div></div>
         </div>
 
+        <div id="overviewTicketAlertBanner" style="display:none; background:rgba(228,173,87,0.08); border:1px solid rgba(228,173,87,0.35); border-radius:12px; padding:14px 18px; margin:0 0 18px; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:12px;">
+          <div>
+            <div style="font-size:13px; font-weight:800; color:#e4ad57;" id="overviewTicketAlertTitle">🎟️ Ticket Payments Activity</div>
+            <div style="font-size:12.5px; color:#d5cbbd; margin-top:3px;" id="overviewTicketAlertBody">Checking ticket registrations…</div>
+          </div>
+          <div style="display:flex; gap:8px; flex-wrap:wrap;">
+            <button type="button" class="cta" style="padding:8px 14px; font-size:12px;" onclick="openPendingUnderReview()">Review Screenshots →</button>
+            <button type="button" class="cta cta-secondary" style="padding:8px 14px; font-size:12px;" onclick="showTab('ticketSales')">Open Ticket Sales →</button>
+          </div>
+        </div>
+
         <div style="display:flex; gap:12px; flex-wrap:wrap;">
           <button class="cta cta-secondary" onclick="loadOverview()">⟳ Refresh Stats</button>
           <button class="cta" onclick="showTab('pending')">Review Pending Registrations →</button>
+          <button class="cta cta-secondary" onclick="showTab('ticketSales')">🎟️ Ticket Sales →</button>
           <button class="cta cta-secondary" onclick="showTab('events')">🎪 Manage All Events →</button>
         </div>
       </div>
@@ -1264,6 +1278,22 @@
           </select>
           <button type="button" class="cta cta-secondary" onclick="loadRegistrations()">⟳ Refresh</button>
         </div>
+        <div id="regTicketBookingsSection" style="margin-bottom:28px;">
+          <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px; margin-bottom:12px;">
+            <div>
+              <h2 style="font-family:'Cormorant Garamond',Georgia,serif; font-size:24px; margin:0; color:#f7eee1;">🎟️ Event Ticket Registrations</h2>
+              <p style="color:#8e8477; font-size:12.5px; margin:2px 0 0;">Ticket pass bookings across Awaiting Payment, Payment Under Review, Approved, Rejected, and Expired statuses.</p>
+            </div>
+            <button type="button" class="cta cta-secondary" style="padding:7px 14px; font-size:12px;" onclick="showTab('ticketSales')">Open Full Ticket Sales View →</button>
+          </div>
+          <div id="regTicketBookingsWrapper" style="overflow-x:auto;">
+            <div class="empty-state"><p>Loading ticket registrations…</p></div>
+          </div>
+        </div>
+
+        <div style="margin-bottom:12px;">
+          <h2 style="font-family:'Cormorant Garamond',Georgia,serif; font-size:24px; margin:0; color:#f7eee1;">🎤 Performer Registrations</h2>
+        </div>
         <div id="regTableWrapper">
           <div class="empty-state"><p>Loading registrations…</p></div>
         </div>
@@ -1271,12 +1301,15 @@
 
       <!-- ── PENDING TAB ────────────────────────────────── -->
       <div id="tabPending" style="display:none;">
-        <div style="margin-bottom:24px; display:flex; justify-content:space-between; align-items:flex-end; flex-wrap:wrap; gap:12px;">
+        <div style="margin-bottom:20px; display:flex; justify-content:space-between; align-items:flex-end; flex-wrap:wrap; gap:12px;">
           <div>
             <h1 style="font-family:'Cormorant Garamond',Georgia,serif; font-size:32px; margin:0 0 4px;">Pending Review</h1>
-            <p style="color:#8e8477; font-size:13px; margin:0;">Verified registrations waiting for approval.</p>
+            <p style="color:#8e8477; font-size:13px; margin:0;">Ticket payment proofs under review, awaiting/expired registrations, and performer registrations pending approval.</p>
           </div>
           <div style="display:flex; gap:8px; flex-wrap:wrap;">
+            <button type="button" class="cta cta-secondary" onclick="loadPendingTab()" style="display:inline-flex; align-items:center; gap:6px;">
+              <span>⟳</span> Refresh
+            </button>
             <button type="button" class="cta cta-primary" onclick="exportRegistrations('xlsx', { status: 'PENDING_VERIFICATION' })" style="display:inline-flex; align-items:center; gap:6px;">
               <span>📊</span> Export Excel
             </button>
@@ -1284,6 +1317,27 @@
               <span>📥</span> Export CSV
             </button>
           </div>
+        </div>
+
+        <div id="pendingTicketsSection" style="margin-bottom:32px;">
+          <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px; margin-bottom:12px;">
+            <div class="subnav-bar" style="margin:0;">
+              <button type="button" class="subnav-btn active" id="subnavPendingUnderReview" onclick="setPendingTicketFilter('PAYMENT_UNDER_REVIEW')">🔍 Payment Under Review (<span id="countPendingUnderReview">0</span>)</button>
+              <button type="button" class="subnav-btn" id="subnavPendingAwaiting" onclick="setPendingTicketFilter('AWAITING_PAYMENT')">⏳ Awaiting Payment (<span id="countPendingAwaiting">0</span>)</button>
+              <button type="button" class="subnav-btn" id="subnavPendingExpired" onclick="setPendingTicketFilter('PAYMENT_EXPIRED')">⌛ Payment Expired (<span id="countPendingExpired">0</span>)</button>
+              <button type="button" class="subnav-btn" id="subnavPendingAllTickets" onclick="setPendingTicketFilter('ALL_PENDING')">All Pending (<span id="countPendingAllTickets">0</span>)</button>
+            </div>
+            <select class="filter-select" id="pendingTicketEventFilter" onchange="loadPendingTickets()">
+              <option value="">All Events</option>
+            </select>
+          </div>
+          <div id="pendingTicketsWrapper" style="overflow-x:auto;">
+            <div class="empty-state"><p>Loading pending ticket payments…</p></div>
+          </div>
+        </div>
+
+        <div style="margin-bottom:12px;">
+          <h2 style="font-family:'Cormorant Garamond',Georgia,serif; font-size:22px; margin:0; color:#f7eee1;">🎤 Performer Registrations Waiting for Approval</h2>
         </div>
         <div id="pendingTableWrapper">
           <div class="empty-state"><p>Loading…</p></div>

@@ -19,6 +19,8 @@ const config = require('../config');
 const emailService = require('../services/email');
 const { normalizePromoCode } = require('../services/promo');
 const { generateCsv, generateXlsxBuffer } = require('../services/export');
+const ticketingDb = require('../services/ticketingDb');
+const { runExpiredPaymentSweep } = require('../services/ticketingScheduler');
 const {
   parseEventCertSettings,
   isRecordWinner,
@@ -188,22 +190,67 @@ router.get('/overview', async (req, res) => {
     const pendingTotal = pendingVerif + verified;
     totalRevenue = Math.round(totalRevenue);
 
+    // Also include Event Ticket Bookings (AWAITING_PAYMENT, PAYMENT_UNDER_REVIEW, APPROVED, REJECTED, EXPIRED)
+    await runExpiredPaymentSweep().catch(() => {});
+    const ticketList = await ticketingDb.listBookingsAdmin({
+      eventSlug: (eventId && eventId !== 'ALL') ? eventId : '',
+      page: 1,
+      limit: 1
+    }).catch(() => null);
+    const tStats = (ticketList && ticketList.stats) ? ticketList.stats : {
+      totalBookings: 0,
+      awaitingPayments: 0,
+      paymentsUnderReview: 0,
+      approvedBookings: 0,
+      rejectedBookings: 0,
+      expiredRegistrations: 0,
+      totalTicketsIssued: 0,
+      totalConfirmedRevenue: 0
+    };
+
+    const combinedTotal = total + Number(tStats.totalBookings || 0);
+    const combinedPending = pendingTotal + Number(tStats.paymentsUnderReview || 0);
+    const combinedApproved = approved + Number(tStats.approvedBookings || 0);
+    const combinedRejected = rejected + Number(tStats.rejectedBookings || 0);
+    const combinedRevenue = Math.round(totalRevenue + Number(tStats.totalConfirmedRevenue || 0));
+
     return res.json({
       success: true,
       eventId: eventId || 'ALL',
       stats: {
-        total,
-        totalRegistrations: total,
-        pending: pendingTotal,
-        pendingVerification: pendingVerif,
+        total: combinedTotal,
+        totalRegistrations: combinedTotal,
+        pending: combinedPending,
+        pendingVerification: pendingVerif + Number(tStats.paymentsUnderReview || 0),
         verified,
-        approved,
-        rejected,
+        approved: combinedApproved,
+        rejected: combinedRejected,
         revoked,
         checkedIn,
         certEligible,
-        revenue: totalRevenue,
-        totalRevenue
+        revenue: combinedRevenue,
+        totalRevenue: combinedRevenue,
+        performerRegistrations: {
+          total,
+          pending: pendingTotal,
+          pendingVerification: pendingVerif,
+          verified,
+          approved,
+          rejected,
+          revoked,
+          checkedIn,
+          revenue: totalRevenue
+        },
+        ticketBookings: {
+          total: Number(tStats.totalBookings || 0),
+          awaitingPayment: Number(tStats.awaitingPayments || 0),
+          underReview: Number(tStats.paymentsUnderReview || 0),
+          approved: Number(tStats.approvedBookings || 0),
+          rejected: Number(tStats.rejectedBookings || 0),
+          expired: Number(tStats.expiredRegistrations || 0),
+          issuedTickets: Number(tStats.totalTicketsIssued || 0),
+          revenue: Math.round(Number(tStats.totalConfirmedRevenue || 0))
+        }
       }
     });
   } catch (err) {

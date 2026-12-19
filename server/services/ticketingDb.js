@@ -1740,7 +1740,11 @@ async function listBookingsAdmin(filters = {}) {
     types = ttRes.rows || [];
   } else {
     const store = getLocalStore();
-    allBookings = [...(store.ticketBookings || [])].sort((a, b) => (b.id || 0) - (a.id || 0));
+    allBookings = [...(store.ticketBookings || [])].sort(
+      (a, b) =>
+        (new Date(b.created_at || 0).getTime() - new Date(a.created_at || 0).getTime()) ||
+        ((b.id || 0) - (a.id || 0))
+    );
     allTickets = store.issuedTickets || [];
     configs = store.eventTicketConfigs || [];
     types = store.eventTicketTypes || [];
@@ -1825,6 +1829,11 @@ async function listBookingsAdmin(filters = {}) {
         if (!isUnderReviewStatus(pStat, bStat)) return false;
       } else if (cleanPayStatus === 'PAYMENT_EXPIRED' || cleanPayStatus === 'EXPIRED') {
         if (pStat !== 'PAYMENT_EXPIRED' && bStat !== 'PAYMENT_EXPIRED') return false;
+      } else if (cleanPayStatus === 'ALL_PENDING') {
+        const isPendingGroup = isUnderReviewStatus(pStat, bStat) ||
+          pStat === 'AWAITING_PAYMENT' || bStat === 'AWAITING_PAYMENT' ||
+          pStat === 'PAYMENT_EXPIRED' || bStat === 'PAYMENT_EXPIRED';
+        if (!isPendingGroup) return false;
       } else if (pStat !== cleanPayStatus && bStat !== cleanPayStatus) {
         return false;
       }
